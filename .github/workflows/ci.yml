@@ -46,6 +46,11 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v5
+      # Media packaging and the m4a/mp3/opus/flac/wav export tests shell out to
+      # ffmpeg. The runner image does not ship it, which is what made every
+      # server-ci run fail on `FileNotFoundError: 'ffmpeg'`.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: uv sync --frozen --group dev --extra cpu
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
