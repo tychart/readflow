@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -202,7 +203,7 @@ async def build_fixture(
     settings = Settings(
         tts_provider="fake",
         scheduler_autostart=False,
-        temp_dir_name=f"readflow-probe-{job_count}",
+        media_dir=str(Path(tempfile.gettempdir()) / f"readflow-probe-{job_count}"),
         runtime=RuntimeConfig(default_voice_id="suzy"),
     )
     counting = CountingDatabase(MemoryDatabase())

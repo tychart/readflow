@@ -106,9 +106,7 @@ async def test_new_formula_equals_the_legacy_sum_with_unplanned_text() -> None:
     first = await manager.add_planned_chunk(
         job.id, ChunkPlan(text="alpha beta", char_start=0, char_end=10)
     )
-    await manager.mark_chunk_written(
-        first, duration_seconds=12.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(first, duration_seconds=12.0)
     second = await manager.add_planned_chunk(
         job.id, ChunkPlan(text="gamma delta", char_start=10, char_end=21)
     )
@@ -153,8 +151,6 @@ async def test_appending_audio_never_increases_the_estimate() -> None:
         await manager.mark_chunk_written(
             chunk,
             duration_seconds=6.0,
-            segment_path=f"/tmp/{index}.m4s",
-            wav_path=f"/tmp/{index}.wav",
         )
         estimates.append(remaining_seconds(job, 0.0, chars_per_second=CHARS_PER_SECOND))
 
@@ -172,9 +168,7 @@ async def test_heard_audio_is_subtracted_exactly() -> None:
     chunk = await manager.add_planned_chunk(
         job.id, ChunkPlan(text="alpha beta", char_start=0, char_end=10)
     )
-    await manager.mark_chunk_written(
-        chunk, duration_seconds=20.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(chunk, duration_seconds=20.0)
 
     assert remaining_seconds(job, 0.0, chars_per_second=CHARS_PER_SECOND) == pytest.approx(
         20.0 + 6 / 18

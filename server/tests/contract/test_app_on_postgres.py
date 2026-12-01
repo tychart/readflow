@@ -46,13 +46,13 @@ async def _fresh_database() -> PostgresDatabase:
     return database
 
 
-async def test_a_job_round_trips_through_the_whole_service_graph() -> None:
+async def test_a_job_round_trips_through_the_whole_service_graph(tmp_path: Path) -> None:
     database = await _fresh_database()
     try:
         settings = Settings(
             tts_provider="fake",
             scheduler_autostart=False,
-            temp_dir_name="readflow-pg-smoke",
+            media_dir=str(tmp_path / "media"),
             runtime=RuntimeConfig(default_voice_id="suzy"),
         )
         services = await build_services(settings, SERVER_DIR, database=database)
@@ -80,8 +80,6 @@ async def test_a_job_round_trips_through_the_whole_service_graph() -> None:
         await scope.jobs.mark_chunk_written(
             chunk,
             duration_seconds=3.5,
-            segment_path="/tmp/pg-0.m4s",
-            wav_path="/tmp/pg-0.wav",
         )
         await scope.jobs.finish_planning(job.id)
 
@@ -96,7 +94,7 @@ async def test_a_job_round_trips_through_the_whole_service_graph() -> None:
         detail = await scope.jobs.get_job(job.id)
         assert detail.total_chunks_completed == 1
         assert detail.written_seconds == pytest.approx(3.5)
-        assert detail.chunks[0].segment_path == "/tmp/pg-0.m4s"
+        assert detail.chunks[0].duration_seconds == pytest.approx(3.5)
         assert detail.active_chunk_version == {0: 0}
 
         summaries = await scope.jobs.summaries()
@@ -123,13 +121,13 @@ async def test_a_job_round_trips_through_the_whole_service_graph() -> None:
         await database.close()
 
 
-async def test_folder_ordering_survives_the_round_trip() -> None:
+async def test_folder_ordering_survives_the_round_trip(tmp_path: Path) -> None:
     database = await _fresh_database()
     try:
         settings = Settings(
             tts_provider="fake",
             scheduler_autostart=False,
-            temp_dir_name="readflow-pg-order",
+            media_dir=str(tmp_path / "media"),
             runtime=RuntimeConfig(default_voice_id="suzy"),
         )
         services = await build_services(settings, SERVER_DIR, database=database)

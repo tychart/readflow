@@ -496,9 +496,12 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        wav_paths = await user.jobs.exportable_wav_paths(job)
-        if not wav_paths:
+        chunks = await user.jobs.downloadable_chunks(job)
+        if not chunks:
             raise HTTPException(status_code=409, detail="No contiguous rendered audio is ready")
+        # Paths come from the store, never from the job: the media root is a
+        # deployment detail and the database does not store absolute paths.
+        wav_paths = app_services.media_store.download_wav_paths(job_id, chunks)
 
         export_format = DOWNLOAD_FORMATS[download_format]
 
@@ -508,7 +511,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             app_services.media_store.build_export_file, job_id, wav_paths, export_format
         )
         is_full_export = (
-            job.status == JobStatus.COMPLETED and len(wav_paths) == job.total_chunks_emitted
+            job.status == JobStatus.COMPLETED and len(chunks) == job.total_chunks_emitted
         )
         filename = sanitize_download_name(job.title)
         if not is_full_export:

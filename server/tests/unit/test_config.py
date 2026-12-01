@@ -16,9 +16,10 @@ def test_settings_default_to_real_qwen_runtime():
     assert settings.runtime.default_language == "English"
 
 
-def test_app_fixture_can_override_provider_to_fake(monkeypatch):
+def test_app_fixture_can_override_provider_to_fake(monkeypatch, tmp_path):
     monkeypatch.setenv("READFLOW_TTS_PROVIDER", "fake")
     monkeypatch.setenv("READFLOW_SCHEDULER_AUTOSTART", "false")
+    monkeypatch.setenv("READFLOW_MEDIA_DIR", str(tmp_path / "media"))
     app = create_app()
 
     async def run() -> None:

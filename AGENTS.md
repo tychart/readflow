@@ -1868,9 +1868,11 @@ a gap, so a gap job's buffer read fuller than it really was.
 - **`Job.total_chunks_emitted` is the number of distinct chunks**, derived from
 `next_chunk_index`. It used to be `len(job.chunks)`, so one reprocess made a
 25-chunk book report 26 chunks (the reader uses it as the document's size).
-- **`JobManager.exportable_wav_paths`** is the download range: live takes,
+- **`JobManager.downloadable_chunks`** is the download range: live takes,
 written, contiguous from index 0. Walking all records exported the rejected
-audio and stopped the download at the first reprocessed index.
+audio and stopped the download at the first reprocessed index. It returns
+*chunks*, not paths: `MediaStore.download_wav_paths` resolves where each take
+lives (see "Rendered media is durable").
 - **Each take has its own files.** The worker passes `chunk.version` to
 `MediaStore.package_wav_chunk`, so a reprocess writes `00001_v1.{wav,m4s,peaks}`
 and leaves `00001.*` alone, and the chunk/peaks routes honour `?v=` (the version
@@ -2060,11 +2062,21 @@ for the length of the re-encode (measured p99 1.54 s before, 1.0 ms after). Neve
 `package_wav_chunk` or `build_export_file` back into the async path without offloading
 them.
 
-Temp storage is under:
+Rendered media is under `READFLOW_MEDIA_DIR/jobs/<job-id>/chunks/` (see
+"Rendered media is durable" below). There is no retention cleanup daemon yet;
+purging a job from the trash is what removes its directory.
 
-- `/tmp/<temp_dir_name>/jobs/<job-id>/chunks/`
+### Rendered media is durable
 
-There is no retention cleanup daemon yet.
+**A finished chunk is finished.** Once a chunk's audio is on disk and marked `WRITTEN`, nothing in the system may render it again except an explicit user action (reprocess, voice change, full re-render). A restart resumes rendering instead of redoing it. That contract has three parts, and each one was added because the previous state silently broke it:
+
+1. **The media root is required, never guessed.** `MediaStore` raises `MediaDirNotConfiguredError` (with `MEDIA_DIR_HELP`) when `READFLOW_MEDIA_DIR` is blank, so the server does not start, and `MediaDirNotWritableError` when the path cannot be created or written (the usual container cause: a root-owned volume while the api runs as UID 10001). It used to fall back to the system temp dir: `/tmp` is a tmpfs on Fedora and inside containers, so a reboot deleted 152 rendered chunks while Postgres still called them `WRITTEN`, and startup reconciliation (correctly) requeued every chunk of every job. `scripts/dev.sh` also checks the variable up front so the failure is one line instead of a traceback in `api.log`.
+2. **Writes are atomic and flushed.** `MediaStore._write_durable` writes to a temp file in the same directory, `flush` + `fsync`, `os.replace`, then fsyncs the directory. A `write_bytes` left a *short* file when the process died mid-write, and `chunk_files_exist` only asked whether the path existed, so truncated audio was accepted and served forever. Now a file that exists is a complete file.
+3. **Paths are derived, never stored.** `chunks.segment_path` / `chunks.wav_path` are gone (migration `f1ae16381a68`). `MediaStore` derives every path from `(job_id, index, version)`, and `MediaStore.chunk_files_exist(job_id, chunk)` is the single answer to "is this take's audio still playable?". It requires **both** the `.m4s` and the job's `init.mp4`: a media segment cannot be appended to a `MediaSource` without the codec init, so a job whose init vanished has no playable audio even with every segment present. Storing absolute paths made changing the media root (a new volume, a bind mount, a different dev root) indistinguishable from deleting every file.
+
+Startup reconciliation (`app/jobs/recovery.py` + `JobManager.recover_after_restart`) therefore has exactly two jobs: requeue chunks left `RENDERING` (the batch died with the process, and the attempt is not charged), and requeue written takes whose audio is gone (clearing their duration/position). `RecoveryResult` reports `requeued_chunks` / `missing_audio_chunks`, and `app.py` logs both — "it is re-rendering everything again" must be answerable from the log. `server/main.py` configures `logging.basicConfig` because uvicorn configures only its own loggers, so every `app.*` INFO record (that summary included) used to be silently dropped.
+
+Deliberate non-goals, per the user: no adoption of orphaned audio whose DB write was lost, and no migration tooling for an old media root. Losing one in-flight batch (~8 chunks, under a minute of GPU) is acceptable; extra recovery paths are not. `_write_durable` and the derived-path rule are what make a restart cheap, and both are pinned by `tests/unit/test_media.py` (required root, atomic rename leaving the previous file and no debris, segment+init requirement) and `tests/unit/test_startup_recovery.py` (a restart with intact audio re-renders nothing; moving the media root does not lose audio; a missing init requeues the job; recovery is idempotent).
 
 ### Download formats
 
@@ -2406,7 +2418,9 @@ Current useful env vars:
 
 - `READFLOW_TTS_PROVIDER=qwen|fake`
 - `READFLOW_SCHEDULER_AUTOSTART=true|false`
-- `READFLOW_TEMP_DIR_NAME=<name>`
+- `READFLOW_MEDIA_DIR=<path>` (**required**: rendered audio must live on a path that
+  survives a restart; `MediaStore` raises `MediaDirNotConfiguredError` with an
+  actionable message and the server does not start without it)
 - `READFLOW_VOICES_DIR=<relative path>`
 - `READFLOW_MAX_SOURCE_BYTES=<bytes>` (default 64 MiB per job)
 
@@ -2727,6 +2741,12 @@ slider list inside it.
 - **`route.route` paths in the 401 matrix are generated**, so a new endpoint
   without auth fails `test_every_non_public_route_requires_a_session`. Keep
   `/api/auth/logout` in its public allowlist (it is deliberately idempotent).
+- **`READFLOW_MEDIA_DIR` is required and has no fallback.** Tests set it per
+  case (`server/tests/conftest.py` fixture `app`, `test_media.py`), and
+  `MediaStore` raises `MediaDirNotConfiguredError` otherwise. Do not "improve"
+  this with a temp-dir default: that is the bug (see "Rendered media is
+  durable"), and do not store a chunk's path anywhere — derive it from
+  `(job_id, index, version)` via `MediaStore`.
 
 ## Current User-Facing Pages
 
@@ -3404,7 +3424,7 @@ Chunk-pipeline round (simplify + fix the take bugs):
 3. **Live takes vs. superseded takes.** `Job.active_chunks()`,
    `Job.activate_chunk_version` (validates first, then flips `deprecated`),
    `JobManager._refresh_derived` (one pass for counts, timeline, playable run,
-   `buffered_seconds`), `exportable_wav_paths`, and `total_chunks_emitted` as a
+   `buffered_seconds`), `downloadable_chunks`, and `total_chunks_emitted` as a
    derived property. Reprocess/take-switch state used to double-count,
    over-report `buffered_seconds`, and truncate the download.
 4. **Every take has its own media files** and `?v=` is honoured by the segment
@@ -3472,6 +3492,31 @@ Create-job defaults round:
    the resident (GPU) one as the form's default. See “Remembered create-job
    defaults”.
 
+Rendered-media durability round:
+
+1. **A finished chunk survives a restart, always.** `READFLOW_MEDIA_DIR` is now
+   required and `MediaStore` refuses to construct without it. The temp-dir
+   fallback was the actual cause of “the server re-renders every chunk after a
+   restart”: `/tmp` is a tmpfs, so a reboot deleted the audio while Postgres
+   still marked the chunks `WRITTEN`, and reconciliation requeued all of them.
+2. **Atomic, fsynced writes.** `_write_durable` (temp file → fsync → rename →
+   directory fsync) replaces `write_bytes`, so a crash cannot leave a short
+   file that the “is the audio there?” check accepts.
+3. **The database stores no paths.** `chunks.segment_path` / `chunks.wav_path`
+   are dropped (migration `f1ae16381a68`); `MediaStore` derives paths from
+   `(job_id, index, version)`, and `chunk_files_exist` requires the segment
+   *and* the job's `init.mp4`. Relocating the media root no longer looks like
+   deleted audio. `JobManager.downloadable_chunks` returns takes, and the route
+   resolves WAV paths through the store.
+4. **Startup recovery is observable.** `RecoveryResult` reports how many chunks
+   were requeued and how many had lost their audio, `app.py` logs both, and
+   `server/main.py` configures `logging.basicConfig` so `app.*` INFO records
+   are not swallowed by uvicorn's own logger config.
+5. Explicit non-goals (user decision): no adoption of orphaned audio whose DB
+   write was lost, and no migration tooling for an old media root — re-rendering
+   one in-flight batch is cheaper than the extra machinery. See “Rendered media
+   is durable”.
+
 ## Agent Workflow Checklist
 
 When making changes, use this checklist.
@@ -3512,8 +3557,8 @@ When making changes, use this checklist.
 
 Likely next steps, unless the user changes direction:
 
-1. media retention: rendered audio is kept until purged, and nothing prunes
-   `/tmp/<temp_dir_name>` or the `media` volume yet
+1. media retention: rendered audio is kept until purged, and nothing prunes the
+   configured media root yet
 2. improve admin telemetry depth
 3. continue hardening reader/player edge cases (the conveyor and phone dock are
    the newest surfaces; gesture feel and small-screen layouts are the likeliest
@@ -3539,3 +3584,6 @@ If you only remember a few things, remember these:
 - keep tests green and run them often
 - run `bun run lint` (Biome) after every frontend change — it is the format + lint gate
 - do not undo the async server test harness without very good reason
+- a rendered chunk is durable: `READFLOW_MEDIA_DIR` is required, writes are
+  atomic, and media paths are derived from `(job, index, version)` — never store
+  or hardcode one

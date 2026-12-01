@@ -224,8 +224,7 @@ async def test_chunk_changes_are_persisted_with_the_aggregate(database: Database
         chunk = stored.chunks[0]
         chunk.status = ChunkStatus.WRITTEN
         chunk.duration_seconds = 4.5
-        chunk.segment_path = "/tmp/0.m4s"
-        chunk.wav_path = "/tmp/0.wav"
+        chunk.error = "context"
         stored.total_chunks_completed = 1
         await uow.jobs.save(stored)
 
@@ -234,7 +233,7 @@ async def test_chunk_changes_are_persisted_with_the_aggregate(database: Database
     assert stored is not None
     assert stored.chunks[0].status == ChunkStatus.WRITTEN
     assert stored.chunks[0].duration_seconds == 4.5
-    assert stored.chunks[0].segment_path == "/tmp/0.m4s"
+    assert stored.chunks[0].error == "context"
     assert stored.total_chunks_completed == 1
 
 

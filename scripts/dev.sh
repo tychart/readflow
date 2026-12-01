@@ -203,7 +203,7 @@ port_open() {
   fi
   for a in 127.0.0.1 ::1; do
     if (exec 3<>"/dev/tcp/$a/$p") 2>/dev/null; then
-      exec 3>&- 3<&- 2>/dev/null || true
+      { exec 3>&- 3<&-; } 2>/dev/null || true
       return 0
     fi
   done
@@ -215,7 +215,7 @@ port_open_raw() {
   local p=$1 host=${2:-127.0.0.1}
   [[ $host == "::1" ]] && host="::1"
   if (exec 3<>"/dev/tcp/$host/$p") 2>/dev/null; then
-    exec 3>&- 3<&- 2>/dev/null || true
+    { exec 3>&- 3<&-; } 2>/dev/null || true
     return 0
   fi
   return 1
@@ -238,10 +238,10 @@ http_status() {
     port=${host##*:}
     host=${host%%:*}
   fi
-  exec 3<>"/dev/tcp/$host/$port" 2>/dev/null || return 0
+  { exec 3<>"/dev/tcp/$host/$port"; } 2>/dev/null || return 0
   printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$path" "$host" >&3
   read -r line <&3 || true
-  exec 3>&- 3<&- 2>/dev/null || true
+  { exec 3>&- 3<&-; } 2>/dev/null || true
   printf '%s' "${line##* }"
 }
 
@@ -592,6 +592,15 @@ start_api() {
   if (($no_server)); then
     info "skipping api (DEV_NO_SERVER=1)"
     return 0
+  fi
+  # The api refuses to start without a durable media root (there is no temp-dir
+  # fallback, because /tmp is a tmpfs: a reboot would delete every rendered
+  # chunk and startup reconciliation would re-render the whole library). Say so
+  # here, once, instead of letting the child print a traceback into api.log.
+  if [[ -z ${READFLOW_MEDIA_DIR:-} ]]; then
+    die "READFLOW_MEDIA_DIR is not set — rendered audio must live on a durable path.
+  Add it to $ROOT/.env (see .env.example), e.g.
+    READFLOW_MEDIA_DIR=/tmp/readflow/media"
   fi
   if port_open "$api_port"; then
     api_foreign=1

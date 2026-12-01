@@ -49,7 +49,6 @@ services:
       READFLOW_COOKIE_SECURE: ${READFLOW_COOKIE_SECURE:-auto}
       READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-qwen}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
-      READFLOW_TEMP_DIR_NAME: ${READFLOW_TEMP_DIR_NAME:-readflow}
       # Rendered audio lives on a volume, not in the container's /tmp.
       READFLOW_MEDIA_DIR: /app/server/.media
       HF_HOME: /home/readflow/.cache/huggingface

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
-from uuid import uuid4
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -75,10 +75,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture
-def app(monkeypatch: pytest.MonkeyPatch):
+def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("READFLOW_TTS_PROVIDER", "fake")
     monkeypatch.setenv("READFLOW_SCHEDULER_AUTOSTART", "false")
-    monkeypatch.setenv("READFLOW_TEMP_DIR_NAME", f"readflow-test-{uuid4()}")
+    # Required by `MediaStore` (there is deliberately no temp-dir fallback), so
+    # every test gets its own throwaway media root.
+    monkeypatch.setenv("READFLOW_MEDIA_DIR", str(tmp_path / "media"))
     # Tests always run on the in-memory adapter, whatever the shell exported.
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("READFLOW_DATABASE_URL", raising=False)

@@ -31,8 +31,6 @@ async def _written_job(manager: JobManager, *, durations: tuple[float, ...] = (1
         await manager.mark_chunk_written(
             chunk,
             duration_seconds=duration,
-            segment_path=f"/tmp/{index}.m4s",
-            wav_path=f"/tmp/{index}.wav",
         )
     await manager.finish_planning(job.id)
     return await manager.get_job(job.id)
@@ -213,8 +211,6 @@ async def _unfinished_job(manager: JobManager):
         await manager.mark_chunk_written(
             chunk,
             duration_seconds=10.0,
-            segment_path=f"/tmp/{index}.m4s",
-            wav_path=f"/tmp/{index}.wav",
         )
     return await manager.get_job(job.id)
 
@@ -303,8 +299,6 @@ async def test_heard_seconds_is_recomputed_when_a_chunk_is_rerendered():
     await manager.mark_chunk_written(
         chunk,
         duration_seconds=25.0,
-        segment_path="/tmp/1_v1.m4s",
-        wav_path="/tmp/1_v1.wav",
     )
     async with database.transaction() as uow:
         row = await uow.progress.get("local", job.id)

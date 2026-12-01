@@ -113,10 +113,13 @@ class Settings(BaseSettings):
     ] = None
     scheduler_autostart: bool = True
     voices_dir: str = "voices"
-    temp_dir_name: str = "readflow"
-    # Root for rendered audio. Unset means the system temp dir, which is right
-    # for dev and tests. Containers set it to a mounted volume: `/tmp` inside a
-    # container disappears on recreate, and the audio outlives the process.
+    # Root for rendered audio, and **required**: `MediaStore` refuses to
+    # construct without it. Rendered chunks are the expensive, durable output of
+    # this app, so their location must be an explicit deployment decision (a
+    # bind mount or a named volume) rather than a guess. It used to fall back to
+    # the system temp dir, which is a tmpfs on most distributions: a reboot
+    # deleted every rendered chunk while the database still called them
+    # `WRITTEN`, and startup reconciliation re-rendered the whole library.
     media_dir: str | None = None
     # Budget for the scheduler's cache of canonical job source text, in
     # characters. Reading a book-sized row on every tick is pure overhead and the

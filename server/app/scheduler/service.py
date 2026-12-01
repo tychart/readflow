@@ -895,8 +895,6 @@ class SchedulerService:
                 job = await self._job_manager.mark_chunk_written(
                     chunk,
                     duration_seconds=result.duration_seconds,
-                    segment_path=result.segment_path,
-                    wav_path=result.wav_path,
                 )
             except KeyError:
                 # The job was purged from the trash while its batch was on the

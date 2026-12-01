@@ -101,8 +101,6 @@ class ChunkRecord:
     status: ChunkStatus = ChunkStatus.PLANNED
     start_seconds: float = 0.0
     duration_seconds: float = 0.0
-    segment_path: str | None = None
-    wav_path: str | None = None
     error: str | None = None
     parent_chunk_index: int | None = None
     # True for superseded takes: they stay in `Job.chunks` as history (the

@@ -100,8 +100,6 @@ async def test_scheduler_batches_one_voice_at_a_time(services):
         captured_batches.append([chunk.voice_id for chunk in chunks])
         return [
             RenderedChunkResult(
-                segment_path=f"/tmp/{chunk.job_id}-{chunk.index}.m4s",
-                wav_path=f"/tmp/{chunk.job_id}-{chunk.index}.wav",
                 duration_seconds=1.0,
                 reserved_vram_mb=0,
                 allocated_vram_mb=0,
@@ -480,8 +478,6 @@ async def test_scheduler_broadcasts_active_batch_at_batch_start(services):
     async def noop_render(model_id, chunks):
         return [
             RenderedChunkResult(
-                segment_path=f"/tmp/{chunk.job_id}-{chunk.index}.m4s",
-                wav_path=f"/tmp/{chunk.job_id}-{chunk.index}.wav",
                 duration_seconds=1.0,
                 reserved_vram_mb=0,
                 allocated_vram_mb=0,
@@ -522,8 +518,6 @@ async def test_scheduler_requeues_chunks_dropped_by_partial_batch(services):
         del model_id
         return [
             RenderedChunkResult(
-                segment_path=f"/tmp/{chunk.job_id}-{chunk.index}.m4s",
-                wav_path=f"/tmp/{chunk.job_id}-{chunk.index}.wav",
                 duration_seconds=1.0,
                 reserved_vram_mb=0,
                 allocated_vram_mb=0,
@@ -569,8 +563,6 @@ async def test_queue_snapshot_only_returns_schedulable_statuses(services):
     await services.jobs.mark_chunk_written(
         written,
         duration_seconds=1.0,
-        segment_path="/tmp/1.m4s",
-        wav_path="/tmp/1.wav",
     )
 
     snapshot = await services.scheduler.queue_snapshot()
@@ -809,8 +801,6 @@ async def test_buffer_seconds_use_job_timeline_coordinates(services):
         await services.jobs.mark_chunk_written(
             chunk,
             duration_seconds=10.0,
-            segment_path=f"/tmp/{index}.m4s",
-            wav_path=f"/tmp/{index}.wav",
         )
 
     await services.progress.record(job.id, position_seconds=25.0, is_playing=True)
@@ -931,8 +921,6 @@ async def test_plan_ahead_lets_one_inactive_job_fill_a_batch(services):
         rendered["count"] = len(chunks)
         return [
             RenderedChunkResult(
-                segment_path=f"/tmp/{chunk.job_id}-{chunk.index}.m4s",
-                wav_path=f"/tmp/{chunk.job_id}-{chunk.index}.wav",
                 duration_seconds=1.0,
                 reserved_vram_mb=0,
                 allocated_vram_mb=0,
@@ -1022,8 +1010,6 @@ async def test_scheduler_learns_per_chunk_vram_cost(services):
     async def render(model_id, batch):
         return [
             RenderedChunkResult(
-                segment_path="s",
-                wav_path="w",
                 duration_seconds=1.0,
                 reserved_vram_mb=3500,
                 allocated_vram_mb=3740,  # baseline 2400 + 2 * 670

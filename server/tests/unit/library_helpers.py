@@ -129,12 +129,8 @@ async def build_messy_job(manager: JobManager) -> Job:
         for index in range(4)
     ]
 
-    await manager.mark_chunk_written(
-        chunks[0], duration_seconds=10.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
-    await manager.mark_chunk_written(
-        chunks[1], duration_seconds=7.5, segment_path="/tmp/1.m4s", wav_path="/tmp/1.wav"
-    )
+    await manager.mark_chunk_written(chunks[0], duration_seconds=10.0)
+    await manager.mark_chunk_written(chunks[1], duration_seconds=7.5)
     # A reprocess appends a take and makes it live; the old take stays as history.
     await manager.add_versioned_chunk(
         job.id,
@@ -149,8 +145,6 @@ async def build_messy_job(manager: JobManager) -> Job:
     await manager.mark_chunk_written(
         rewritten,
         duration_seconds=9.0,
-        segment_path="/tmp/1_v1.m4s",
-        wav_path="/tmp/1_v1.wav",
     )
     await manager.mark_chunk_failed(chunks[2], "synthesis exploded")
     # Switching the live take back bumps the audio epoch.

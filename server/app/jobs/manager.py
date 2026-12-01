@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from uuid import uuid4
 
 from app.chunking.normalize import normalize_source_text
@@ -17,6 +17,7 @@ from app.jobs.models import (
     JobSummary,
 )
 from app.jobs.recovery import (
+    AudioExists,
     RecoveryPlan,
     RecoveryResult,
     plan_startup_recovery,
@@ -385,8 +386,6 @@ class JobManager:
         # reader only links a segment while the chunk is `WRITTEN`.
         chunk.duration_seconds = 0.0
         chunk.start_seconds = 0.0
-        chunk.segment_path = None
-        chunk.wav_path = None
         chunk.updated_at = now
 
     def _requeue_superseded_chunk(self, job: Job, chunk: ChunkRecord) -> bool:
@@ -499,8 +498,6 @@ class JobManager:
         chunk: ChunkRecord,
         *,
         duration_seconds: float,
-        segment_path: str,
-        wav_path: str,
     ) -> Job:
         async with self._db.transaction() as uow:
             job = await self._require_chunk_job(uow, chunk.job_id)
@@ -515,8 +512,6 @@ class JobManager:
                 return job
             stored.status = ChunkStatus.WRITTEN
             stored.duration_seconds = duration_seconds
-            stored.segment_path = segment_path
-            stored.wav_path = wav_path
             stored.error = None
             stored.updated_at = utc_now()
             await self._refresh_derived(uow, job)
@@ -595,21 +590,22 @@ class JobManager:
             progress.heard_seconds = expected
             await uow.progress.save(progress)
 
-    async def exportable_wav_paths(self, job: Job) -> list[str]:
-        """WAV paths of the downloadable run: live takes, written, from index 0.
+    async def downloadable_chunks(self, job: Job) -> list[ChunkRecord]:
+        """The downloadable run: live takes, written, contiguous from index 0.
 
         The export must follow the *active* take of each index. Walking every
         record (including superseded ones) exported the rejected audio and, once
         an index had two written versions, stopped the download at that index.
+
+        Returns chunks rather than paths: where a take's WAV lives is
+        `MediaStore`'s business, so it is resolved there (`download_wav_paths`).
         """
-        paths: list[str] = []
+        run: list[ChunkRecord] = []
         for expected_index, chunk in enumerate(job.active_chunks()):
-            if chunk.index != expected_index:
+            if chunk.index != expected_index or chunk.status != ChunkStatus.WRITTEN:
                 break
-            if chunk.status != ChunkStatus.WRITTEN or not chunk.wav_path:
-                break
-            paths.append(chunk.wav_path)
-        return paths
+            run.append(chunk)
+        return run
 
     async def queue_depth(self) -> int:
         """Chunks the scheduler can still act on.
@@ -708,7 +704,7 @@ class JobManager:
 
     async def recover_after_restart(
         self,
-        audio_exists: Callable[[ChunkRecord], bool] | None = None,
+        audio_exists: AudioExists | None = None,
     ) -> RecoveryResult:
         """Repair the state a crashed process left behind.
 
@@ -716,6 +712,13 @@ class JobManager:
         observe an interrupted chunk as in-flight. The decision is
         `app.jobs.recovery.plan_startup_recovery` (pure); this only applies it,
         one transaction per job, so one malformed job cannot block the rest.
+
+        A **written chunk is never re-rendered as long as its audio is intact**:
+        only chunks left `RENDERING` (the batch died with the process) and takes
+        whose audio is genuinely missing go back in the queue. `audio_exists` is
+        `MediaStore.chunk_files_exist`, and it is resolved from `(job, index,
+        version)` rather than a stored path so a relocated media root still
+        finds its audio.
 
         A completed job whose audio is intact is untouched. A completed job
         whose audio vanished *is* revived: its chunks go back in the queue, so
@@ -729,6 +732,8 @@ class JobManager:
         async with self._db.transaction() as uow:
             job_ids = [summary.id for summary in await uow.jobs.summaries_all(include_deleted=True)]
         recovered: list[str] = []
+        requeued = 0
+        missing_audio = 0
         for job_id in job_ids:
             async with self._db.transaction() as uow:
                 job = await uow.jobs.get_any(job_id, include_deleted=True)
@@ -739,22 +744,27 @@ class JobManager:
                     continue
                 await self._apply_recovery_plan(uow, job, plan)
                 recovered.append(job.id)
-        return RecoveryResult(examined=len(job_ids), recovered=tuple(recovered))
+                requeued += len(plan.requeue)
+                missing_audio += len(plan.missing_audio)
+        return RecoveryResult(
+            examined=len(job_ids),
+            recovered=tuple(recovered),
+            requeued_chunks=requeued,
+            missing_audio_chunks=missing_audio,
+        )
 
     async def _apply_recovery_plan(self, uow: UnitOfWork, job: Job, plan: RecoveryPlan) -> None:
         now = utc_now()
-        reset_audio = {id(chunk) for chunk in plan.reset_audio}
+        missing_audio = {id(chunk) for chunk in plan.missing_audio}
         for chunk in plan.requeue:
             stored = self._resolve_chunk(job, chunk)
             stored.status = ChunkStatus.PLANNED
-            if id(chunk) in reset_audio:
-                # The file is gone, so the duration and paths must go with it:
-                # keeping them would leave a written-looking take that cannot
-                # be served.
+            if id(chunk) in missing_audio:
+                # The audio is gone, so the duration and position must go with
+                # it: keeping them would leave a written-looking take that
+                # cannot be served.
                 stored.duration_seconds = 0.0
                 stored.start_seconds = 0.0
-                stored.segment_path = None
-                stored.wav_path = None
             stored.updated_at = now
         if plan.clear_listener:
             job.is_active_listening = False

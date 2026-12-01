@@ -25,10 +25,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class RenderedChunkResult:
-    """A packaged chunk handed back to the scheduler."""
+    """A packaged chunk handed back to the scheduler.
 
-    segment_path: str
-    wav_path: str
+    It carries no paths on purpose: the audio is already on disk (packaged by
+    `MediaStore`, which owns the layout) and the database records *that a take
+    is written*, not where the file happens to live. Deriving the path from
+    `(job_id, index, version)` is what lets the media root move without the
+    stored state lying about it.
+    """
+
     duration_seconds: float
     reserved_vram_mb: int
     allocated_vram_mb: int
@@ -118,14 +123,12 @@ class SynthesisWorker:
             # The chunk's version is part of its filenames. Without it a
             # reprocessed take overwrote the take it was meant to replace, so
             # switching back to the old version served the new audio.
-            stored = self._media_store.package_wav_chunk(
+            duration_seconds = self._media_store.package_wav_chunk(
                 chunk.job_id, chunk.index, result.wav_bytes, version=chunk.version
             )
             packaged.append(
                 RenderedChunkResult(
-                    segment_path=stored.segment_path,
-                    wav_path=stored.wav_path,
-                    duration_seconds=stored.duration_seconds,
+                    duration_seconds=duration_seconds,
                     reserved_vram_mb=result.reserved_vram_mb,
                     allocated_vram_mb=result.allocated_vram_mb,
                 )

@@ -101,9 +101,7 @@ async def test_rollups_survive_every_mutation_of_the_fixture() -> None:
     assert job.unfinished_chunks == 1
     assert job.unwritten_chars == len("alpha")
 
-    await manager.mark_chunk_written(
-        chunk, duration_seconds=4.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(chunk, duration_seconds=4.0)
     assert job.pending_chunks == 0
     assert job.unfinished_chunks == 0
     assert job.unwritten_chars == 0

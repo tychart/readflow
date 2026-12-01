@@ -158,7 +158,7 @@ hard screen-off playback guarantee requires a native mobile audio path.
 - Dynamic batching with VRAM-aware backoff
 - Idle model eviction from VRAM
 - Manual warm and evict actions from the admin page
-- Temp-file fragmented MP4 media delivery for browser playback
+- Durable, atomically-written fragmented MP4 media on a configured media volume
 - Fast mocked tests and gated real-model tests
 
 ## Accounts, storage and backups
@@ -227,7 +227,7 @@ Important subsystems:
 - `SynthesisWorker`: runs one batch at a time, retries once on OOM by shrinking the batch, and packages audio for the browser
 - `QwenProvider`: uses the official `Qwen3TTSModel.from_pretrained(...)`, `create_voice_clone_prompt(...)`, and `generate_voice_clone(...)` flow
 - `VoiceRegistry`: scans `server/voices/<voice_id>/ref.wav`, `ref.txt`, and `meta.json`
-- `MediaStore`: writes temp chunk files and produces an init segment plus media segments
+- `MediaStore`: owns every rendered-audio path and writes the WAV, peaks and segments atomically
 - `TelemetryService`: exposes recent batches, queue depth, model state, idle deadline, and OOM count
 
 ### Scheduler behavior
@@ -709,15 +709,34 @@ The real-model GPU-backed tests are intentionally excluded from normal CI.
 
 ## Operational Notes
 
-### Temp media
+### Rendered media
 
-Generated chunks are written under the system temp directory:
+Rendered audio lives under `READFLOW_MEDIA_DIR`, which is **required** — the
+server refuses to start without it:
 
 ```text
-/tmp/<temp_dir_name>/jobs/<job-id>/chunks/
+$READFLOW_MEDIA_DIR/jobs/<job-id>/chunks/
+  00000.wav            00000.m4s            00000.peaks.json
+  00001_v1.wav         00001_v1.m4s         00001_v1.peaks.json
+  init.mp4             (one per job)
 ```
 
-This is intentional for v1. There is no separate cleanup service yet.
+Set it to a bind mount or a named volume. There is deliberately no temp-dir
+fallback: `/tmp` is a tmpfs on most distributions and inside containers, so a
+reboot or a container recreate deletes the audio while the database still says
+the chunks are rendered — and startup reconciliation then re-renders the whole
+library.
+
+Each file is written to a temporary name in the same directory, flushed, and
+renamed into place, so a file that exists is a file that is complete. Paths are
+derived from `(job, index, version)` rather than stored in the database, which
+means the media root can be moved between runs without invalidating anything.
+
+On startup the server reconciles what the previous process left behind: chunks
+interrupted mid-render, and takes whose audio (or the job's `init.mp4`) is
+missing, go back in the queue. A finished chunk whose audio is intact is never
+re-rendered, so a restart resumes exactly where rendering stopped. Nothing
+prunes this directory yet; deleting a job from the trash removes its folder.
 
 ### Runtime config
 
@@ -770,7 +789,7 @@ mode reports real RAM, but does not invent GPU resource readings.
 
 - `READFLOW_TTS_PROVIDER=qwen|fake`
 - `READFLOW_SCHEDULER_AUTOSTART=true|false`
-- `READFLOW_TEMP_DIR_NAME=<name>`
+- `READFLOW_MEDIA_DIR=<path>` (**required**; see "Rendered media" below)
 - `READFLOW_VOICES_DIR=<relative path>`
 - `READFLOW_MAX_SOURCE_BYTES=<bytes>` (default `67108864`, i.e. 64 MB per job)
 
@@ -836,7 +855,7 @@ WebSocket endpoint:
 Reasonable next steps for the project are:
 
 1. Persist jobs and chunk metadata so restarts do not wipe state.
-2. Add cleanup and retention policies for temp media.
+2. Add cleanup and retention policies for rendered media.
 3. Expand admin telemetry with per-job batch history and richer scheduler visibility.
 4. Keep hardening the newest reader surfaces (the conveyor gestures and the
    phone dock layouts).

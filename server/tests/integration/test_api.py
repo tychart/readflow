@@ -39,13 +39,10 @@ async def _seed_written_chunk(services, job, index: int):
         job.id,
         ChunkPlan(text=f"Chunk {index}", char_start=index * 10, char_end=index * 10 + 7),
     )
-    stored = services.media_store.package_wav_chunk(job.id, chunk.index, _build_wav_bytes())
-    await services.jobs.mark_chunk_written(
-        chunk,
-        duration_seconds=stored.duration_seconds,
-        segment_path=stored.segment_path,
-        wav_path=stored.wav_path,
+    duration_seconds = services.media_store.package_wav_chunk(
+        job.id, chunk.index, _build_wav_bytes()
     )
+    await services.jobs.mark_chunk_written(chunk, duration_seconds=duration_seconds)
     return chunk
 
 
@@ -645,9 +642,7 @@ async def test_update_voice_requeues_pending_chunks_instead_of_discarding_them(c
     pending = await services.jobs.add_planned_chunk(
         job.id, ChunkPlan(text="Two.", char_start=5, char_end=9)
     )
-    await services.jobs.mark_chunk_written(
-        written, duration_seconds=1.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await services.jobs.mark_chunk_written(written, duration_seconds=1.0)
 
     response = await client.post(f"/api/jobs/{job.id}/voice", json={"voice_id": "howard"})
 
@@ -675,9 +670,7 @@ async def test_update_voice_can_rerender_written_audio_for_one_consistent_take(c
         job.id,
         ChunkPlan(text="One finished chunk.", char_start=0, char_end=18),
     )
-    await services.jobs.mark_chunk_written(
-        chunk, duration_seconds=1.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await services.jobs.mark_chunk_written(chunk, duration_seconds=1.0)
 
     response = await client.post(
         f"/api/jobs/{job.id}/voice",
@@ -1046,8 +1039,6 @@ async def test_admin_queue_reports_active_batch_while_rendering(client, services
         await release.wait()
         return [
             RenderedChunkResult(
-                segment_path=f"/tmp/{chunk.job_id}-{chunk.index}.m4s",
-                wav_path=f"/tmp/{chunk.job_id}-{chunk.index}.wav",
                 duration_seconds=1.0,
                 reserved_vram_mb=0,
                 allocated_vram_mb=0,
@@ -1092,8 +1083,6 @@ async def test_scheduler_state_broadcast_carries_active_batch(client, services):
         await release.wait()
         return [
             RenderedChunkResult(
-                segment_path=f"/tmp/{chunk.job_id}-{chunk.index}.m4s",
-                wav_path=f"/tmp/{chunk.job_id}-{chunk.index}.wav",
                 duration_seconds=1.0,
                 reserved_vram_mb=0,
                 allocated_vram_mb=0,
@@ -1325,9 +1314,7 @@ async def _job_with_one_chunk(services, *, text: str = "Original chunk text.") -
         job.id,
         ChunkPlan(text=text, char_start=0, char_end=len(text)),
     )
-    await services.jobs.mark_chunk_written(
-        chunk, duration_seconds=1.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await services.jobs.mark_chunk_written(chunk, duration_seconds=1.0)
     return job, chunk
 
 

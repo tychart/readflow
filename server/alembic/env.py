@@ -23,7 +23,11 @@ from app.db import schema
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # `disable_existing_loggers=False` is load-bearing: alembic's `fileConfig`
+    # defaults to *disabling* every logger that already exists, so running a
+    # migration inside a process (the contract/migration tests do exactly that)
+    # silently muted `app.*` logging for the rest of the run.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = schema.metadata
 

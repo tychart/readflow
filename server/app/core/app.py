@@ -70,18 +70,23 @@ def create_app() -> FastAPI:
         services = await build_services(settings, base_dir)
         app.state.services = services
         # Reconcile whatever the previous process left mid-flight *before* the
-        # scheduler can dispatch: an interrupted `RENDERING` chunk or a
-        # `WRITTEN` chunk whose audio is gone is repaired here, once.
+        # scheduler can dispatch: an interrupted `RENDERING` chunk, or a
+        # `WRITTEN` chunk whose audio is gone, is repaired here, once. A written
+        # chunk whose audio is intact is never touched, so a restart resumes
+        # exactly where rendering stopped.
         recovery = await services.scheduler_jobs.recover_after_restart(
             services.media_store.chunk_files_exist
         )
         if recovery.recovered:
             logger.info(
-                "Recovered %d of %d job(s) after restart: %s",
+                "Recovered %d of %d job(s) after restart: %d chunk(s) requeued, "
+                "%d of them because their rendered audio was missing",
                 len(recovery.recovered),
                 recovery.examined,
-                ", ".join(recovery.recovered),
+                recovery.requeued_chunks,
+                recovery.missing_audio_chunks,
             )
+            logger.info("Recovered jobs: %s", ", ".join(recovery.recovered))
         if settings.scheduler_autostart:
             scheduler_task = asyncio.create_task(services.scheduler.run_forever())
         yield

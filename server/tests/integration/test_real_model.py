@@ -68,7 +68,7 @@ def test_real_qwen_provider_generates_audio_from_real_voice_clone_prompt():
 def test_real_qwen_app_serves_packaged_segments(monkeypatch):
     monkeypatch.setenv("READFLOW_TTS_PROVIDER", "qwen")
     monkeypatch.setenv("READFLOW_SCHEDULER_AUTOSTART", "false")
-    monkeypatch.setenv("READFLOW_TEMP_DIR_NAME", f"readflow-real-{uuid4()}")
+    monkeypatch.setenv("READFLOW_MEDIA_DIR", f"/tmp/readflow-real-{uuid4()}")
     app = create_app()
 
     async def run() -> None:

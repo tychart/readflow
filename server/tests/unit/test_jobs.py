@@ -34,9 +34,7 @@ async def test_voice_switch_rebuilds_pending_chunks_in_place():
         ChunkPlan(text="Three.", char_start=10, char_end=16),
     )
 
-    await manager.mark_chunk_written(
-        written, duration_seconds=1.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(written, duration_seconds=1.0)
     failed.status = ChunkStatus.FAILED
     failed.attempts = 3
     failed.error = "boom"
@@ -48,7 +46,6 @@ async def test_voice_switch_rebuilds_pending_chunks_in_place():
     # Already-rendered audio is untouched.
     assert written.status == ChunkStatus.WRITTEN
     assert written.voice_id == "suzy"
-    assert written.segment_path == "/tmp/0.m4s"
     # Pending chunks are re-pointed at the new voice and back in the queue.
     assert pending.status == ChunkStatus.PLANNED
     assert pending.voice_id == "howard"
@@ -65,9 +62,7 @@ async def test_partial_voice_switch_reactivates_a_completed_job_with_a_failed_ga
     manager, job, chunks = await _job_with_chunks(2)
     await manager.mark_chunk_failed(chunks[1], "permanent")
     job.planner_cursor.offset = -1
-    await manager.mark_chunk_written(
-        chunks[0], duration_seconds=1.0, segment_path="a", wav_path="b"
-    )
+    await manager.mark_chunk_written(chunks[0], duration_seconds=1.0)
     assert (await manager.get_job(job.id)).status == JobStatus.COMPLETED
 
     updated = await manager.set_voice(job.id, "howard")
@@ -82,9 +77,7 @@ async def test_partial_voice_switch_reactivates_a_completed_job_with_a_failed_ga
 async def test_voice_switch_leaves_a_job_with_nothing_to_rebuild_alone():
     manager, job, chunks = await _job_with_chunks(1)
     job.planner_cursor.offset = -1
-    await manager.mark_chunk_written(
-        chunks[0], duration_seconds=1.0, segment_path="a", wav_path="b"
-    )
+    await manager.mark_chunk_written(chunks[0], duration_seconds=1.0)
 
     updated = await manager.set_voice(job.id, "howard")
 
@@ -116,12 +109,9 @@ async def test_voice_switch_lets_the_in_flight_batch_finish_in_the_old_voice():
     # Pinned to the current generation so it is written as-is, not requeued.
     assert inflight.plan_version == updated.plan_version
 
-    await manager.mark_chunk_written(
-        inflight, duration_seconds=1.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(inflight, duration_seconds=1.0)
     assert inflight.status == ChunkStatus.WRITTEN
     assert inflight.voice_id == "suzy"
-    assert inflight.segment_path == "/tmp/0.m4s"
 
 
 async def test_full_rerender_invalidates_written_audio_and_bumps_audio_epoch():
@@ -136,9 +126,7 @@ async def test_full_rerender_invalidates_written_audio_and_bumps_audio_epoch():
         job.id,
         ChunkPlan(text="One finished chunk.", char_start=0, char_end=18),
     )
-    await manager.mark_chunk_written(
-        chunk, duration_seconds=3.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(chunk, duration_seconds=3.0)
     job = await manager.get_job(job.id)
     job.status = JobStatus.COMPLETED
     job.playback_state.current_time_seconds = 3.0
@@ -150,8 +138,6 @@ async def test_full_rerender_invalidates_written_audio_and_bumps_audio_epoch():
     assert updated.status == JobStatus.QUEUED
     assert chunk.status == ChunkStatus.PLANNED
     assert chunk.voice_id == "howard"
-    assert chunk.segment_path is None
-    assert chunk.wav_path is None
     assert chunk.duration_seconds == 0.0
     assert updated.total_chunks_completed == 0
     assert updated.playback_state.current_time_seconds == 0.0
@@ -174,13 +160,10 @@ async def test_full_rerender_requeues_an_in_flight_chunk_with_the_new_voice():
 
     await manager.set_voice(job.id, "howard", rerender_written=True)
     # The worker returns the old-voice audio, which must be discarded.
-    await manager.mark_chunk_written(
-        inflight, duration_seconds=1.0, segment_path="/tmp/0.m4s", wav_path="/tmp/0.wav"
-    )
+    await manager.mark_chunk_written(inflight, duration_seconds=1.0)
 
     assert inflight.status == ChunkStatus.PLANNED
     assert inflight.voice_id == "howard"
-    assert inflight.segment_path is None
     assert (await manager.get_job(job.id)).total_chunks_completed == 0
 
 
@@ -220,15 +203,11 @@ async def test_completed_jobs_ignore_playback_lifecycle_mutations():
     )
     chunk.status = ChunkStatus.WRITTEN
     chunk.duration_seconds = 3.0
-    chunk.segment_path = "/tmp/job-1-0.m4s"
-    chunk.wav_path = "/tmp/job-1-0.wav"
     job.planner_cursor.offset = -1
 
     completed = await manager.mark_chunk_written(
         chunk,
         duration_seconds=3.0,
-        segment_path="/tmp/job-1-0.m4s",
-        wav_path="/tmp/job-1-0.wav",
     )
     assert completed.status == JobStatus.COMPLETED
 
@@ -297,19 +276,13 @@ async def test_job_completes_only_when_every_chunk_is_written():
     manager, job, chunks = await _job_with_chunks(3)
     job.planner_cursor.offset = -1
 
-    await manager.mark_chunk_written(
-        chunks[2], duration_seconds=1.0, segment_path="a", wav_path="b"
-    )
+    await manager.mark_chunk_written(chunks[2], duration_seconds=1.0)
     assert (await manager.get_job(job.id)).status != JobStatus.COMPLETED
 
-    await manager.mark_chunk_written(
-        chunks[0], duration_seconds=1.0, segment_path="a", wav_path="b"
-    )
+    await manager.mark_chunk_written(chunks[0], duration_seconds=1.0)
     assert (await manager.get_job(job.id)).status != JobStatus.COMPLETED
 
-    await manager.mark_chunk_written(
-        chunks[1], duration_seconds=1.0, segment_path="a", wav_path="b"
-    )
+    await manager.mark_chunk_written(chunks[1], duration_seconds=1.0)
     assert (await manager.get_job(job.id)).status == JobStatus.COMPLETED
 
 
@@ -352,8 +325,6 @@ async def test_pause_excludes_planned_chunks_from_dispatch_and_stays_paused():
     await manager.mark_chunk_written(
         chunks[0],
         duration_seconds=1.0,
-        segment_path="/tmp/one.m4s",
-        wav_path="/tmp/one.wav",
     )
 
     assert (await manager.get_job(job.id)).status == JobStatus.PAUSED
@@ -432,13 +403,8 @@ async def _job_with_three_written_chunks() -> tuple[JobManager, Job, list[ChunkR
         )
         for index in range(3)
     ]
-    for index, chunk in enumerate(chunks):
-        await manager.mark_chunk_written(
-            chunk,
-            duration_seconds=10.0,
-            segment_path=f"/tmp/{index}.m4s",
-            wav_path=f"/tmp/{index}.wav",
-        )
+    for chunk in chunks:
+        await manager.mark_chunk_written(chunk, duration_seconds=10.0)
     return manager, job, chunks
 
 
@@ -467,9 +433,7 @@ async def test_reprocessing_a_chunk_keeps_derived_state_on_the_live_take():
 
     live = job.active_chunk(1)
     assert live is not None and live.version == 1
-    await manager.mark_chunk_written(
-        live, duration_seconds=12.0, segment_path="/tmp/1v1.m4s", wav_path="/tmp/1v1.wav"
-    )
+    await manager.mark_chunk_written(live, duration_seconds=12.0)
 
     assert job.total_chunks_completed == 3
     assert job.contiguous_written_seconds == 32.0
@@ -490,11 +454,14 @@ async def test_export_follows_the_live_take_and_is_not_truncated():
     )
     live = job.active_chunk(1)
     assert live is not None
-    await manager.mark_chunk_written(
-        live, duration_seconds=12.0, segment_path="/tmp/1v1.m4s", wav_path="/tmp/1v1.wav"
-    )
+    await manager.mark_chunk_written(live, duration_seconds=12.0)
 
-    assert await manager.exportable_wav_paths(job) == ["/tmp/0.wav", "/tmp/1v1.wav", "/tmp/2.wav"]
+    # The middle take is the live version 1, so the export follows it.
+    assert [(chunk.index, chunk.version) for chunk in await manager.downloadable_chunks(job)] == [
+        (0, 0),
+        (1, 1),
+        (2, 0),
+    ]
 
 
 async def test_switching_the_active_take_moves_the_export_and_the_timeline():
@@ -509,9 +476,7 @@ async def test_switching_the_active_take_moves_the_export_and_the_timeline():
     )
     live = job.active_chunk(1)
     assert live is not None
-    await manager.mark_chunk_written(
-        live, duration_seconds=12.0, segment_path="/tmp/1v1.m4s", wav_path="/tmp/1v1.wav"
-    )
+    await manager.mark_chunk_written(live, duration_seconds=12.0)
 
     await manager.set_active_chunk_version(job.id, 1, 0)
 
@@ -520,7 +485,11 @@ async def test_switching_the_active_take_moves_the_export_and_the_timeline():
     assert chunks[1].deprecated is False
     assert live.deprecated is True
     assert job.active_chunk_version == {0: 0, 1: 0, 2: 0}
-    assert await manager.exportable_wav_paths(job) == ["/tmp/0.wav", "/tmp/1.wav", "/tmp/2.wav"]
+    assert [(chunk.index, chunk.version) for chunk in await manager.downloadable_chunks(job)] == [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+    ]
     assert job.contiguous_written_seconds == 30.0
     assert chunks[2].start_seconds == 20.0
 
@@ -576,8 +545,6 @@ async def test_buffered_seconds_use_the_playable_run_not_audio_after_a_gap():
         await manager.mark_chunk_written(
             chunk,
             duration_seconds=10.0,
-            segment_path=f"/tmp/{chunk.index}.m4s",
-            wav_path=f"/tmp/{chunk.index}.wav",
         )
 
     # 20s of audio exists, but only the first 10s play without a hole.
@@ -659,14 +626,10 @@ async def test_trashing_a_job_still_allows_an_in_flight_batch_to_land():
     entries = await library.delete([LibraryItem(kind="job", id=job.id)])
     assert entries[0].kind == TrashKind.JOB
 
-    updated = await manager.mark_chunk_written(
-        chunk, duration_seconds=1.0, segment_path="a", wav_path="b"
-    )
+    updated = await manager.mark_chunk_written(chunk, duration_seconds=1.0)
     assert chunk.status == ChunkStatus.WRITTEN
     assert updated.id == job.id
 
     await library.purge([entries[0].id])
     with pytest.raises(KeyError):
-        await manager.mark_chunk_written(
-            chunk, duration_seconds=2.0, segment_path="c", wav_path="d"
-        )
+        await manager.mark_chunk_written(chunk, duration_seconds=2.0)

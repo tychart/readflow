@@ -66,15 +66,22 @@ export POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
 PG_CONTAINER ?= readflow-dev-pg
 PG_VOLUME ?= readflow-dev-pgdata
 PG_PORT ?= 5432
-PG_USER ?= readflow
-PG_PASSWORD ?= readflow
+# Credentials follow `.env` when it defines them, so the URLs below match the
+# cluster `make db-up`/`dev.sh` actually created.
+PG_USER ?= $(or $(POSTGRES_USER),readflow)
+PG_PASSWORD ?= $(or $(POSTGRES_PASSWORD),readflow)
 PG_IMAGE ?= docker.io/library/postgres:18
 PG_URL ?= postgresql+psycopg://$(PG_USER):$(PG_PASSWORD)@127.0.0.1:$(PG_PORT)/readflow
 TEST_PG_URL ?= postgresql+psycopg://$(PG_USER):$(PG_PASSWORD)@127.0.0.1:$(PG_PORT)/readflow_test
 
 # `test-db` runs the adapter contract suite against real Postgres (it skips
-# itself when READFLOW_TEST_DATABASE_URL is unset).
+# itself when READFLOW_TEST_DATABASE_URL is unset). The throwaway database needs
+# its schema first; creating `readflow_test` itself is a one-time step:
+#   podman exec $(PG_CONTAINER) psql -U $(PG_USER) -d postgres -c 'CREATE DATABASE readflow_test OWNER "$(PG_USER)";'
 test-db:
+	@if [ -f server/alembic.ini ]; then \
+		cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) DATABASE_URL=$(TEST_PG_URL) uv run --no-sync alembic upgrade head >/dev/null; \
+	fi
 	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) READFLOW_TEST_DATABASE_URL=$(TEST_PG_URL) uv run --no-sync pytest
 
 # Alembic arrives with the Postgres adapter; until then this explains itself

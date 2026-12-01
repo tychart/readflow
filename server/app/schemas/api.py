@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.jobs.models import ChunkRecord, Job, JobSummary
+from app.jobs.models import ChunkRecord, ChunkStatus, Job, JobSummary
 from app.library.progress import ProgressView
 from app.telemetry.memory import MemoryStats as AdminMemoryStats
 
@@ -360,7 +360,10 @@ class WsEnvelope(BaseModel):
 def chunk_to_response(job: Job, chunk: ChunkRecord) -> ChunkResponse:
     segment_url = None
     peaks_url = None
-    if chunk.segment_path:
+    # A take is linkable exactly when it is `WRITTEN`: that is the only state in
+    # which its audio was packaged, and it is reset long before a requeued take
+    # is dispatched again.
+    if chunk.status == ChunkStatus.WRITTEN:
         # The take identity is part of the URL: `version` changes on a chunk
         # reprocess and `audio_epoch` changes when a full re-render invalidates
         # the whole job. Without it the browser could serve/keep the previous

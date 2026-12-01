@@ -3,18 +3,28 @@ import json
 import struct
 import wave
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 
 from app.core.config import Settings
+from app.jobs.models import ChunkRecord, ChunkStatus
 from app.media.download_formats import DEFAULT_DOWNLOAD_FORMAT, DOWNLOAD_FORMATS
-from app.media.store import MediaStore
+from app.media.store import (
+    MEDIA_DIR_HELP,
+    MediaDirNotConfiguredError,
+    MediaDirNotWritableError,
+    MediaStore,
+)
 
 
 @pytest.fixture
-def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
-    monkeypatch.setenv("READFLOW_TEMP_DIR_NAME", f"readflow-test-{uuid4()}")
+def media_dir(tmp_path: Path) -> Path:
+    return tmp_path / "media"
+
+
+@pytest.fixture
+def settings(monkeypatch: pytest.MonkeyPatch, media_dir: Path) -> Settings:
+    monkeypatch.setenv("READFLOW_MEDIA_DIR", str(media_dir))
     return Settings()
 
 
@@ -28,13 +38,103 @@ def _build_wav_bytes(duration_frames: int = 2400, sample_rate: int = 24_000) -> 
     return buffer.getvalue()
 
 
+def test_the_media_root_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No temp-dir fallback: a missing setting must fail loudly at startup.
+
+    The fallback used to be the system temp dir, a tmpfs on most distributions.
+    A reboot then deleted every rendered chunk while the database still called
+    them `WRITTEN`, so startup reconciliation re-rendered the whole library.
+    """
+    monkeypatch.delenv("READFLOW_MEDIA_DIR", raising=False)
+    with pytest.raises(MediaDirNotConfiguredError) as excinfo:
+        MediaStore(Settings())
+    assert str(excinfo.value) == MEDIA_DIR_HELP
+    assert "READFLOW_MEDIA_DIR" in str(excinfo.value)
+
+
+def test_an_unwritable_media_root_fails_at_startup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A read-only volume must be one clear error, not a failure per chunk."""
+    root = tmp_path / "media"
+    root.mkdir()
+    root.chmod(0o500)
+    try:
+        with pytest.raises(MediaDirNotWritableError) as excinfo:
+            MediaStore(Settings(media_dir=str(root)))
+    finally:
+        root.chmod(0o700)
+    assert str(root / "jobs") in str(excinfo.value)
+    assert "10001" in str(excinfo.value)
+
+
+def test_a_write_is_renamed_into_place_so_a_half_file_never_exists(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The target path only ever holds a complete file.
+
+    `write_bytes` truncated and then wrote, so a process that died mid-write
+    left a short file that `chunk_files_exist` accepted and the reader was
+    served as truncated audio, forever. The write goes to a temp file in the
+    same directory and is renamed, so a failure leaves the previous file (or no
+    file) and no debris.
+    """
+    store = MediaStore(settings)
+    target = store.wav_path("job-1", 0)
+    store._write_durable(target, b"first take")
+
+    def refuse(source, destination):
+        raise OSError("disk went away")
+
+    monkeypatch.setattr("app.media.store.os.replace", refuse)
+    with pytest.raises(OSError):
+        store._write_durable(target, b"second take")
+
+    assert target.read_bytes() == b"first take"
+    assert [path.name for path in store.job_dir("job-1").iterdir()] == [target.name]
+
+
+def test_a_written_take_needs_its_segment_and_the_job_init(settings: Settings) -> None:
+    """Audio counts as present only if it is actually playable.
+
+    A media segment cannot be appended to a `MediaSource` without the job's
+    init segment, so a job whose `init.mp4` vanished has no playable audio even
+    with every `.m4s` on disk.
+    """
+    store = MediaStore(settings)
+    chunk = ChunkRecord(
+        job_id="job-1",
+        index=0,
+        text="hello",
+        voice_id="suzy",
+        plan_version=1,
+        char_start=0,
+        char_end=5,
+        status=ChunkStatus.WRITTEN,
+    )
+    assert store.chunk_files_exist("job-1", chunk) is False
+
+    store.package_wav_chunk("job-1", 0, _build_wav_bytes())
+    assert store.chunk_files_exist("job-1", chunk) is True
+
+    # A zero-length file is not audio either.
+    store.segment_path("job-1", 0).write_bytes(b"")
+    assert store.chunk_files_exist("job-1", chunk) is False
+    store.segment_path("job-1", 0).write_bytes(b"complete enough")
+    assert store.chunk_files_exist("job-1", chunk) is True
+
+    store.init_segment_path("job-1").unlink()
+    assert store.chunk_files_exist("job-1", chunk) is False
+
+
 def test_package_wav_chunk_writes_peaks_file(settings: Settings) -> None:
     store = MediaStore(settings)
     try:
-        stored = store.package_wav_chunk("job-1", 0, _build_wav_bytes())
+        duration_seconds = store.package_wav_chunk("job-1", 0, _build_wav_bytes())
         peaks_path = store.peaks_path("job-1", 0)
-        assert stored.segment_path == str(store.segment_path("job-1", 0))
-        assert stored.wav_path == str(store.wav_path("job-1", 0))
+        assert duration_seconds > 0
+        assert store.segment_path("job-1", 0).stat().st_size > 0
+        assert store.wav_path("job-1", 0).read_bytes() == _build_wav_bytes()
         assert peaks_path.exists()
         payload = json.loads(peaks_path.read_text())
         assert payload["bins"] == len(payload["peaks"]) > 0
@@ -102,18 +202,16 @@ def test_each_take_gets_its_own_files(settings: Settings) -> None:
     """
     store = MediaStore(settings)
     try:
-        first = store.package_wav_chunk("job-1", 0, _build_wav_bytes())
-        first_wav = Path(first.wav_path).read_bytes()
+        store.package_wav_chunk("job-1", 0, _build_wav_bytes())
+        first_wav = store.wav_path("job-1", 0).read_bytes()
 
-        second = store.package_wav_chunk("job-1", 0, _build_wav_bytes(4800), version=1)
+        store.package_wav_chunk("job-1", 0, _build_wav_bytes(4800), version=1)
 
-        assert first.wav_path != second.wav_path
-        assert first.segment_path != second.segment_path
-        assert Path(second.wav_path).name == "00000_v1.wav"
-        assert Path(second.segment_path).name == "00000_v1.m4s"
+        assert store.wav_path("job-1", 0, version=1).name == "00000_v1.wav"
+        assert store.segment_path("job-1", 0, version=1).name == "00000_v1.m4s"
         assert store.peaks_path("job-1", 0, version=1).name == "00000_v1.peaks.json"
         # The superseded take is untouched and still served under version 0.
-        assert Path(first.wav_path).read_bytes() == first_wav
+        assert store.wav_path("job-1", 0).read_bytes() == first_wav
         assert store.peaks_path("job-1", 0).exists()
         assert store.peaks_path("job-1", 0, version=1).exists()
     finally:

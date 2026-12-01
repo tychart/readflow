@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 
 from app.core.config import Settings
@@ -24,26 +24,70 @@ CHUNK_ENCODE_TIMEOUT_SECONDS = 120
 EXPORT_TIMEOUT_SECONDS = 1800
 
 
-@dataclass(slots=True)
-class PackagedChunk:
-    """On-disk artefacts for one rendered chunk (init segment is job-level)."""
+class MediaDirNotConfiguredError(RuntimeError):
+    """`READFLOW_MEDIA_DIR` is missing, so rendered audio has nowhere safe to go.
 
-    segment_path: str
-    wav_path: str
-    duration_seconds: float
+    There is deliberately no fallback. The setting used to default to the system
+    temp dir, which is a tmpfs on most distributions: every reboot deleted the
+    rendered audio while the database still described it as `WRITTEN`, so
+    startup reconciliation (correctly) requeued every chunk of every job and
+    re-rendered the whole library. A path that only looks persistent is worse
+    than no path, so the server refuses to start instead.
+    """
+
+
+class MediaDirNotWritableError(RuntimeError):
+    """The configured path exists but cannot be written by this process.
+
+    The usual cause in a container is a named volume created root-owned before
+    the image's `chown` existed. Catching it at startup turns "every chunk fails
+    with a permission error days later" into one clear message.
+    """
+
+
+MEDIA_DIR_HELP = """\
+READFLOW_MEDIA_DIR is not set.
+
+Rendered audio must live on a path that survives a restart. It is never
+derived from the process's temp directory: a container's /tmp disappears when
+it is recreated, and startup reconciliation would then requeue (and re-render)
+every chunk of every job.
+
+Set it to a bind mount or a named volume, for example:
+  READFLOW_MEDIA_DIR=/app/server/.media      (compose / quadlet)
+  READFLOW_MEDIA_DIR=/tmp/readflow/media     (local dev, on a real disk)
+"""
 
 
 class MediaStore:
+    """Owns every rendered-audio path and every byte written to them.
+
+    The filesystem layout is a private detail of this class: nothing outside it
+    stores or constructs a path. That is what makes the media root relocatable
+    (dev temp dir, compose volume, quadlet volume) without the database
+    disagreeing about where a chunk's audio went.
+    """
+
     def __init__(self, settings: Settings) -> None:
-        # A configured directory wins (containers mount a volume there); the
-        # temp dir is the dev/test default.
-        base = (
-            Path(settings.media_dir)
-            if settings.media_dir
-            else Path(tempfile.gettempdir()) / settings.temp_dir_name
-        )
-        self._root = base / "jobs"
-        self._root.mkdir(parents=True, exist_ok=True)
+        media_dir = (settings.media_dir or "").strip()
+        if not media_dir:
+            raise MediaDirNotConfiguredError(MEDIA_DIR_HELP)
+        self._root = Path(media_dir) / "jobs"
+        try:
+            self._root.mkdir(parents=True, exist_ok=True)
+            # Create and remove one file: a root that can be created but not
+            # written (a root-owned volume) otherwise fails on every chunk. The
+            # name is per-process so two starts cannot race on it.
+            probe = self._root / f".write-probe-{os.getpid()}"
+            probe.write_bytes(b"")
+            probe.unlink(missing_ok=True)
+        except OSError as exc:
+            raise MediaDirNotWritableError(
+                f"The media root '{self._root}' cannot be prepared for writing: {exc}\n"
+                "Rendered audio lives there, so the server cannot run. Fix the "
+                "ownership of the bind mount or volume (the api image runs as UID "
+                "10001), or point READFLOW_MEDIA_DIR at a writable path."
+            ) from exc
 
     def _chunk_dir(self, job_id: str) -> Path:
         """Path of a job's chunk directory without creating it.
@@ -77,44 +121,69 @@ class MediaStore:
     def wav_path(self, job_id: str, chunk_index: int, version: int = 0) -> Path:
         return self._chunk_dir(job_id) / f"{self._chunk_stem(chunk_index, version)}.wav"
 
-    def chunk_files_exist(self, chunk: ChunkRecord) -> bool:
-        """True when the audio a written take references is still on disk.
+    def chunk_files_exist(self, job_id: str, chunk: ChunkRecord) -> bool:
+        """True when a written take's audio is on disk and actually playable.
 
-        Used by startup reconciliation: a `WRITTEN` chunk whose segment vanished
-        (media volume recreated, /tmp cleaned) describes audio that cannot be
-        served, so it has to be rendered again.
+        Startup reconciliation uses this: a `WRITTEN` chunk whose audio vanished
+        (media volume recreated, directory cleaned, root moved) describes audio
+        that cannot be served, so it has to be rendered again.
+
+        The **init segment is required too**. A media segment cannot be appended
+        to a `MediaSource` without the job's codec initialisation, so a job whose
+        `init.mp4` went missing has no playable audio even though every `.m4s`
+        is present.
+
+        Both files are written through `_write_durable`, so a file that exists is
+        complete; a zero-length one can only be a leftover from something else
+        touching the directory.
         """
-        if not chunk.segment_path:
+        return self._has_content(
+            self.segment_path(job_id, chunk.index, chunk.version)
+        ) and self._has_content(self.init_segment_path(job_id))
+
+    def download_wav_paths(self, job_id: str, chunks: Sequence[ChunkRecord]) -> list[str]:
+        """WAV paths for an export, in the order the chunks are given."""
+        return [str(self.wav_path(job_id, chunk.index, chunk.version)) for chunk in chunks]
+
+    @staticmethod
+    def _has_content(path: Path) -> bool:
+        try:
+            return path.stat().st_size > 0
+        except OSError:
             return False
-        return Path(chunk.segment_path).exists()
 
     def package_wav_chunk(
         self, job_id: str, chunk_index: int, wav_bytes: bytes, version: int = 0
-    ) -> PackagedChunk:
-        """Store one rendered chunk as a WAV, waveform peaks and an MSE segment."""
+    ) -> float:
+        """Store one rendered chunk as a WAV, waveform peaks and an MSE segment.
+
+        Returns the packaged audio's duration. It deliberately returns nothing
+        else: the paths are this class's business (`segment_path`, `wav_path`,
+        `peaks_path` derive them), and the database records that a take is
+        written rather than where its files happen to live.
+        """
         job_dir = self.job_dir(job_id)
         wav_path = self.wav_path(job_id, chunk_index, version)
         mp4_path = job_dir / f"{self._chunk_stem(chunk_index, version)}.mp4"
-        wav_path.write_bytes(wav_bytes)
+        self._write_durable(wav_path, wav_bytes)
         peaks_path = self.peaks_path(job_id, chunk_index, version)
         peaks = compute_peaks(wav_bytes)
-        peaks_path.write_text(
-            json.dumps({"bins": len(peaks), "peaks": peaks}, separators=(",", ":"))
+        self._write_durable(
+            peaks_path,
+            json.dumps({"bins": len(peaks), "peaks": peaks}, separators=(",", ":")).encode(),
         )
         self._run_ffmpeg(wav_path, mp4_path)
         segments = split_fragmented_mp4(mp4_path.read_bytes())
-        init_path = self.init_segment_path(job_id)
-        if not init_path.exists():
-            init_path.write_bytes(segments.init_segment)
+        # The init segment belongs to the job, is identical for every chunk and
+        # is written once. Rewriting it would be harmless, but skipping the
+        # write keeps a reprocessed chunk from touching a file other chunks use.
+        if not self._has_content(self.init_segment_path(job_id)):
+            self._write_durable(self.init_segment_path(job_id), segments.init_segment)
         segment_path = self.segment_path(job_id, chunk_index, version)
-        segment_path.write_bytes(segments.media_segment)
+        self._write_durable(segment_path, segments.media_segment)
         duration = self._wav_duration_seconds(wav_path)
         mp4_path.unlink(missing_ok=True)
-        return PackagedChunk(
-            segment_path=str(segment_path),
-            wav_path=str(wav_path),
-            duration_seconds=duration,
-        )
+        return duration
 
     def build_export_file(
         self, job_id: str, wav_paths: list[str], download_format: DownloadFormat
@@ -151,6 +220,44 @@ class MediaStore:
 
     def remove_job(self, job_id: str) -> None:
         shutil.rmtree(self._root / job_id, ignore_errors=True)
+
+    def _write_durable(self, path: Path, data: bytes) -> None:
+        """Write `data` so `path` is either absent or complete, never partial.
+
+        A plain `write_bytes` truncates and then writes: a process that dies (or
+        loses power) halfway leaves a short file that exists. Reconciliation
+        only asks whether a written take's audio is on disk, so a partial take
+        would be accepted and served as truncated audio forever. Writing to a
+        temp file in the same directory, flushing it to the platter (fsync) and
+        renaming it (atomic within a filesystem) removes that state entirely.
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+        )
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(handle, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, path)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+        # Durability of the rename itself, not just the bytes: without this the
+        # file can be missing after a power loss even though its contents were
+        # flushed. Supported on every Linux filesystem in use; ignored elsewhere.
+        try:
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(directory_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(directory_fd)
 
     def _wav_duration_seconds(self, wav_path: Path) -> float:
         with wave.open(str(wav_path), "rb") as handle:

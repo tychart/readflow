@@ -32,8 +32,6 @@ async def _render_chunks(services, job_id: str, count: int = 2):
         await services.jobs.mark_chunk_written(
             chunk,
             duration_seconds=10.0,
-            segment_path=f"/tmp/{index}.m4s",
-            wav_path=f"/tmp/{index}.wav",
         )
     await services.jobs.finish_planning(job_id)
 
