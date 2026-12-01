@@ -512,13 +512,18 @@ git push origin v1.2.3
 
 That starts `.github/workflows/images.yml`, which publishes all four images tagged
 `1.2.3`, `1.2`, `v1.2.3` and `latest`, and — only after every image is pushed — creates
-a GitHub Release named `v1.2.3`. The release body is GitHub's generated changelog, and
-the assets are the deployment bundle (`compose.yml`, `compose.cpu.yml`, `.env.example`),
-so a released version can be downloaded and run without cloning this repo:
+a GitHub Release named `v1.2.3`. The release body is GitHub's generated changelog plus
+the commit log since the previous tag (generated notes only list pull requests, and this
+repo commits straight to `main`). The assets are the deployment bundle (`compose.yml`,
+`compose.cpu.yml`, `readflow.env.example`), so a released version can be downloaded and
+run without cloning this repo:
 
 ```bash
 gh release download v1.2.3 --pattern 'compose*.yml'
 ```
+
+The env file is uploaded as `readflow.env.example` because GitHub strips a leading dot
+from asset names (`.env.example` arrives as `default.env.example`).
 
 Every push to `main` publishes the same four images as `latest` and `sha-<short>`,
 which is what `compose.yml` pulls by default. A superseded `main` run is cancelled

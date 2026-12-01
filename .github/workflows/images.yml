@@ -135,7 +135,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Full history + tags: the release notes append `git log <previous tag>..<tag>`,
+      # which needs more than the default single-commit checkout.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -145,8 +150,25 @@ jobs:
             echo "release $TAG already exists; leaving it untouched"
             exit 0
           fi
+          # GitHub strips a leading dot from asset names: `.env.example` arrives
+          # as `default.env.example`. Upload it under an explicit name instead.
+          cp .env.example readflow.env.example
           gh release create "$TAG" \
             --title "ReadFlow $TAG" \
             --generate-notes \
             --verify-tag \
-            compose.yml compose.cpu.yml .env.example
+            compose.yml compose.cpu.yml readflow.env.example
+          # Generated notes only list pull requests, and this repo commits straight
+          # to main, so a release body would otherwise be a single changelog link.
+          # Append the commit subjects since the previous tag when there is one.
+          previous="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -z "$previous" ]; then
+            echo "first tagged release; keeping the generated notes only"
+            exit 0
+          fi
+          commit_log="$(git log --no-merges --pretty='- %s (%h)' "${previous}..${TAG}")"
+          gh release edit "$TAG" --notes "$(gh release view "$TAG" --json body --jq .body)
+
+          ## Commits since ${previous}
+
+          ${commit_log}"

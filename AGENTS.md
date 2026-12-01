@@ -515,8 +515,15 @@ is the pull-request guard:
 - push a `v*` tag → the same four with `X.Y.Z` / `X.Y` / `vX.Y.Z` (the tag is the
   only version source; nothing in the tree is bumped), then a `release` job that
   runs **only after every image is pushed** and creates a GitHub Release with
-  generated notes plus `compose.yml`, `compose.cpu.yml` and `.env.example` as
-  assets. It never cancels a tag run and never overwrites an existing release.
+  generated notes plus `compose.yml`, `compose.cpu.yml` and
+  `readflow.env.example` as assets. It never cancels a tag run and never
+  overwrites an existing release. Two details are load-bearing: the env file is
+  uploaded under that name because GitHub strips a leading dot from asset names
+  (`.env.example` landed as `default.env.example`), and the job checks out with
+  `fetch-depth: 0` + `fetch-tags: true` so it can append
+  `git log <previous>..<tag>` — generated notes only list pull requests, and
+  this repo commits straight to `main`, so the body would otherwise be a single
+  changelog link. The commit-log append is skipped on the first tagged release.
 - pull request → builds `web` + the CPU `api` only, with `cache-from` but never
   `cache-to` (a PR must not evict the shared cache), asserts the image has a
   migration entrypoint, boots it against a real Postgres, and checks
