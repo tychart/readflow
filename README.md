@@ -489,9 +489,9 @@ READFLOW_TTS_PROVIDER=fake podman compose -f compose.cpu.yml up -d
 
 | Tag | Meaning |
 |---|---|
-| `latest` | newest `main` commit or release |
+| `latest` | newest `main` commit, or the newest release |
 | `main`, `sha-<short>` | rolling branch / exact commit |
-| `1.2.3`, `1.2` | release (from a `v*` git tag) |
+| `1.2.3`, `1.2`, `v1.2.3` | release (from a `v*` git tag) |
 | `-flash`, `-cpu` suffix | the corresponding api variant |
 
 The default api image does not include flash-attn and falls back to PyTorch SDPA. The
@@ -500,6 +500,56 @@ The default api image does not include flash-attn and falls back to PyTorch SDPA
 ```bash
 READFLOW_API_IMAGE=ghcr.io/tychart/readflow-api:latest-flash podman compose up -d
 ```
+
+### Releases
+
+Versions come from the git tag only — there is no version file to bump:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+That starts `.github/workflows/images.yml`, which publishes all four images tagged
+`1.2.3`, `1.2`, `v1.2.3` and `latest`, and — only after every image is pushed — creates
+a GitHub Release named `v1.2.3`. The release body is GitHub's generated changelog, and
+the assets are the deployment bundle (`compose.yml`, `compose.cpu.yml`, `.env.example`),
+so a released version can be downloaded and run without cloning this repo:
+
+```bash
+gh release download v1.2.3 --pattern 'compose*.yml'
+```
+
+Every push to `main` publishes the same four images as `latest` and `sha-<short>`,
+which is what `compose.yml` pulls by default. A superseded `main` run is cancelled
+automatically; a tag run never is.
+
+Pull requests build `web` and the CPU `api` image and boot them against a real Postgres
+(`Container check`), so an image that builds but cannot migrate fails before merge. The
+CUDA variants are not built per PR: the multi-gigabyte torch layers would dominate every
+PR and evict the shared build cache.
+
+### Rootless Podman
+
+Both the compose files and the quadlet units are rootless by default:
+
+- nothing runs as root inside the containers (`USER readflow`, UID 10001), and the
+  quadlet units are **user** services — use `loginctl enable-linger $USER` if the stack
+  must start at boot;
+- the api gets a private 2 GB `/dev/shm` (`shm_size` / `ShmSize`). The old `ipc: host`
+  workaround is gone: it shared the host IPC namespace, which a rootless install does
+  not need, and it left the shared-memory size up to the host;
+- the quadlet stack joins a private `readflow` network and addresses services by
+  container name (`readflow-pg`, `readflow-api`). Postgres publishes no port — note that
+  `127.0.0.1` inside a container is that container, not the host;
+- the only privileged port in the stack is Caddy's 80, and it is never bound on the
+  host: the published port is 8080;
+- named volumes (`hf-cache`, `media`, `pgdata`) are used everywhere, so Podman applies
+  the SELinux labels itself and no `:z`/`:Z` is needed;
+- the GPU is requested through CDI (`AddDevice=nvidia.com/gpu=all`, and compose's
+  `deploy.resources.reservations.devices`), which is the rootless-friendly path.
+
+The command-line walkthrough lives in [`deploy/quadlet/README.md`](deploy/quadlet/README.md).
 
 ### Why flash-attn needs no compiler
 

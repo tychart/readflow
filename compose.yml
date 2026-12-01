@@ -62,14 +62,21 @@ services:
     depends_on:
       pg:
         condition: service_healthy
-    # PyTorch's shared-memory transport needs the host IPC namespace.
-    ipc: host
+    # PyTorch's shared-memory transport uses /dev/shm, whose container default
+    # is 64 MB — far too small for model weights. A private 2 GB /dev/shm is the
+    # rootless-friendly replacement for `ipc: host`: no host namespace, no extra
+    # privilege, identical behaviour under Docker and rootless Podman.
+    shm_size: "2gb"
     environment:
       READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-qwen}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
-      # The one setting that selects the Postgres adapter. Comment it out (and
-      # leave the pg service unused) to run the in-memory stack instead.
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://readflow:readflow@pg:5432/readflow}
+      # The one setting that selects the Postgres adapter. Derived from the pg
+      # service's own credentials and the compose hostname *on purpose*: the
+      # repo `.env` carries a loopback URL for `dev.sh`, and inheriting that here
+      # made the api dial its own namespace ("connection refused" on 127.0.0.1)
+      # while `pg` sat healthy on the network. Point at an external database with
+      # a compose override file, not by editing this line.
+      DATABASE_URL: ${READFLOW_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-readflow}:${POSTGRES_PASSWORD:-readflow}@pg:5432/${POSTGRES_DB:-readflow}}
       READFLOW_COOKIE_SECURE: ${READFLOW_COOKIE_SECURE:-auto}
       READFLOW_ALLOWED_ORIGINS: ${READFLOW_ALLOWED_ORIGINS:-}
       # Rendered audio lives on a volume, not in the container's /tmp.

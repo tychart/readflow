@@ -36,7 +36,10 @@ services:
       start_period: 20s
 
   api:
-    image: ${READFLOW_API_IMAGE:-ghcr.io/tychart/readflow-api:latest-cpu}
+    # Deliberately NOT `${READFLOW_API_IMAGE}`. That variable selects the GPU
+    # image, and a `.env` written for compose.yml made the CPU stack silently run
+    # the CUDA image (no driver, `--device` never requested).
+    image: ${READFLOW_CPU_API_IMAGE:-ghcr.io/tychart/readflow-api:latest-cpu}
     build:
       context: server
       target: cpu
@@ -45,7 +48,10 @@ services:
       pg:
         condition: service_healthy
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://readflow:readflow@pg:5432/readflow}
+      # Derived from the pg service's credentials for the same reason as
+      # compose.yml: a loopback DATABASE_URL from `.env` points at the container
+      # itself, not at `pg`.
+      DATABASE_URL: ${READFLOW_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-readflow}:${POSTGRES_PASSWORD:-readflow}@pg:5432/${POSTGRES_DB:-readflow}}
       READFLOW_COOKIE_SECURE: ${READFLOW_COOKIE_SECURE:-auto}
       READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-qwen}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
@@ -58,6 +64,9 @@ services:
       # Rendered audio: kept until the user purges it, so it must
       # outlive the container.
       - media:/app/server/.media
+    # PyTorch's shared-memory transport uses /dev/shm, whose container default
+    # is 64 MB. Same rootless-friendly 2 GB as compose.yml; no `ipc: host`.
+    shm_size: "2gb"
     expose:
       - "8000"
     healthcheck:

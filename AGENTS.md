@@ -480,8 +480,71 @@ One clock, one wire format:
   published port, its volume is at `/var/lib/postgresql` (Postgres 18 layout),
   and rendered audio lives on a `media` volume via `READFLOW_MEDIA_DIR`. The api
   entrypoint runs `alembic upgrade head` before serving.
-- `deploy/quadlet/` has podman systemd units (pg/api/web + a backup timer) and an
-  install README.
+- `deploy/quadlet/` has podman systemd units (pg/api/web + a private `readflow`
+  network + a backup timer) and an install README. The network is what lets the
+  units use `readflow-pg` / `readflow-api` as hostnames: `127.0.0.1` inside a
+  container is that container, so a loopback `DATABASE_URL` can never work there.
+
+### Containers: the invariants that have already been broken once
+
+- **Every runtime stage must be able to migrate.** The `cuda` stage shipped for
+  months without `alembic.ini`, `alembic/`, `docker-entrypoint.sh` or an
+  `ENTRYPOINT`, so the default GPU image (the one `compose.yml` deploys) started
+  uvicorn against an empty schema while the CPU image was fine. The two runtime
+  stages now copy the same files and set the same entrypoint, and
+  `server/tests/unit/test_dockerfile.py` fails if a serving stage drifts (no GPU
+  is needed to check that, which is why it is a unit test).
+- **Dependencies install before the source is copied.** `uv sync
+  --no-install-project` runs on `pyproject.toml`/`uv.lock` alone, then `COPY
+  app/`, then a second `uv sync` installs the project. Torch is gigabytes to
+  extract; putting `COPY app/` first made every Python edit rebuild it.
+- **`READFLOW_MEDIA_DIR` is mandatory**, so anything that boots the image must
+  set it — including `scripts/compose-smoke.sh`, which silently stopped
+  starting when the temp-dir fallback was removed.
+- **`/api/voices` requires a session**, so the smoke check asserts the voice
+  files inside the image instead of calling the route (which only tested the
+  auth gate).
+
+### Images, releases and rootless Podman
+
+`.github/workflows/images.yml` is the publisher and `.github/workflows/container-check.yml`
+is the pull-request guard:
+
+- push to `main` → all four variants (`api`, `api-flash`, `api-cpu`, `web`) as
+  `latest` + `sha-<short>`; a superseded branch run is cancelled.
+- push a `v*` tag → the same four with `X.Y.Z` / `X.Y` / `vX.Y.Z` (the tag is the
+  only version source; nothing in the tree is bumped), then a `release` job that
+  runs **only after every image is pushed** and creates a GitHub Release with
+  generated notes plus `compose.yml`, `compose.cpu.yml` and `.env.example` as
+  assets. It never cancels a tag run and never overwrites an existing release.
+- pull request → builds `web` + the CPU `api` only, with `cache-from` but never
+  `cache-to` (a PR must not evict the shared cache), asserts the image has a
+  migration entrypoint, boots it against a real Postgres, and checks
+  `alembic_version` is populated. The CUDA variants are deliberately not built
+  per PR: the multi-GB torch layers would dominate every PR.
+- `flavor: suffix=...` is applied conditionally (`matrix.suffix != '' ? ... :
+  ''`) so the default image keeps unsuffixed tags.
+
+Rootless rules (compose and quadlet are kept in lockstep, and both were verified
+under rootless Podman 6): use `shm_size`/`ShmSize` instead of `ipc: host` (a
+private 2 GB `/dev/shm`; the host IPC namespace is neither needed nor
+rootless-friendly); keep the database unpublished and reach it by container name;
+run as the image's own UID 10001 rather than `userns=keep-id`; publish only
+unprivileged host ports (8080); use named volumes so Podman owns the SELinux
+labels; and request the GPU through CDI. `%h`-relative paths keep the quadlet
+units machine-independent, and `EnvironmentFile` values are **not** specifier-
+expanded, so paths in `readflow.env` must be literal.
+
+Two `.env`-sharing footguns are fixed and must stay fixed:
+
+- **Compose derives `DATABASE_URL`** from `POSTGRES_USER/PASSWORD/DB` and the
+  `pg` hostname (`READFLOW_DATABASE_URL` overrides it). It used to be
+  `${DATABASE_URL:-…}`, so a repo `.env` written for `dev.sh` (loopback) made the
+  container dial itself and crash-loop on `127.0.0.1:5432` while `pg` sat
+  healthy. `dev.sh` still reads the loopback `DATABASE_URL`.
+- **`compose.cpu.yml` has its own `READFLOW_CPU_API_IMAGE`.** Sharing
+  `READFLOW_API_IMAGE` with the GPU stack meant the CPU compose file ran the
+  CUDA image (no `--device`, no driver) on a `.env` written for `compose.yml`.
 
 ### Library domain (`server/app/library`)
 
@@ -2358,6 +2421,10 @@ GitHub Actions currently runs:
 - `web-ci`
 - `server-ci`
 - `e2e`
+- `Container check` (pull requests: build + boot `web` and the CPU `api`,
+  verify migrations against a real Postgres)
+- `Images` (push to `main` / `v*` tag / manual: build and push all four images;
+  a tag also creates the GitHub Release with the deployment bundle)
 
 It does **not** run real GPU-backed model tests.
 
@@ -2464,6 +2531,10 @@ Production / GPU installs use one of:
 - `ghcr.io/tychart/readflow-web` — Caddy serving the built SPA and proxying
   `/api` + `/api/ws` to the api (same-origin, so the frontend's relative paths
   keep working with no CORS and no build-time backend URL)
+
+A `v*` tag additionally creates a GitHub Release after all four images are
+pushed, with generated notes and `compose.yml` / `compose.cpu.yml` /
+`.env.example` attached. See "Images, releases and rootless Podman".
 
 `compose.yml` at the repo root is the end-user entry point and can both pull and
 **build from the checkout** (`compose up -d --build`), so local development needs
@@ -3532,6 +3603,36 @@ Rendered-media durability round:
    write was lost, and no migration tooling for an old media root — re-rendering
    one in-flight batch is cheaper than the extra machinery. See “Rendered media
    is durable”.
+
+Release and container-correctness round:
+
+1. **The CUDA image can migrate.** The `cuda` runtime stage had no `ENTRYPOINT`
+   and no `alembic.ini` / `alembic/` / `docker-entrypoint.sh`, so the default GPU
+   image served against an unmigrated database. Verified by booting
+   `readflow-api:verify-cuda` (and `:verify-cpu`) against a real Postgres: the
+   entrypoint logs "applying migrations" and `alembic_version` lands on the head
+   revision. `server/tests/unit/test_dockerfile.py` now pins the invariant
+   without needing a GPU build.
+2. **Layer caching.** `uv sync --no-install-project` on the lockfiles only, then
+   `COPY app/`, then a second sync. A Python edit no longer rebuilds the torch
+   layer (the CPU image rebuilds in ~48 s from cache).
+3. **A release system.** `Images` publishes all four variants from `main` and
+   from a `v*` tag; a tag also creates a GitHub Release (generated notes +
+   `compose.yml`, `compose.cpu.yml`, `.env.example`) only after every image is
+   pushed. The git tag is the only version source.
+4. **PR-time container check.** `Container check` builds `web` + the CPU `api`,
+   asserts the migration entrypoint, boots the image against Postgres and verifies
+   `alembic_version`, and checks the baked-in voices on the filesystem. It uses
+   `cache-from` only so a PR cannot evict the shared cache.
+5. **Rootless Podman.** `ipc: host` is replaced by a private 2 GB `/dev/shm` in
+   both compose files and the quadlet units; the quadlet stack gained a private
+   `readflow` network and by-name service URLs (the old loopback `DATABASE_URL`
+   could never have worked inside a container); Postgres is no longer published;
+   the backup unit uses `%h` instead of `/srv`.
+6. **The smoke script works again.** `scripts/compose-smoke.sh` never set
+   `READFLOW_MEDIA_DIR` (mandatory since the durability change) and asserted
+   `/api/voices`, which requires a session; it now sets the media dir and checks
+   the voice files in the image.
 
 ## Agent Workflow Checklist
 

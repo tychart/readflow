@@ -7,7 +7,10 @@ After=readflow-api.service
 [Container]
 Image=ghcr.io/tychart/readflow-web:latest
 ContainerName=readflow-web
-Environment=READFLOW_API_UPSTREAM=host.containers.internal:8000
+# Caddy proxies /api (and /api/ws) to the api over the shared private network.
+Network=readflow.network
+Environment=READFLOW_API_UPSTREAM=readflow-api:8000
+# 8080 is unprivileged, so rootless Podman can bind it without help.
 PublishPort=8080:80
 HealthCmd=wget -q -O /dev/null http://127.0.0.1/healthz
 HealthInterval=30s

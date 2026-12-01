@@ -1,10 +1,15 @@
 # ReadFlow — nightly database backup (one-shot).
+#
+# Expects this checkout at ~/readflow (adjust ExecStart/WorkingDirectory if it
+# lives elsewhere). The dump is written to $BACKUP_DIR from the env file.
 [Unit]
 Description=ReadFlow database backup
 
 [Service]
 Type=oneshot
-WorkingDirectory=/srv/readflow
+# Rootless installs do not own /srv, so the default checkout location is the
+# user's home. `%h` keeps the unit machine-independent.
+WorkingDirectory=%h/readflow
 # Uses DATABASE_URL / BACKUP_* from the same env file as the containers.
 EnvironmentFile=%h/.config/readflow/readflow.env
-ExecStart=/srv/readflow/scripts/backup.sh --quiet --compose
+ExecStart=%h/readflow/scripts/backup.sh --quiet --compose

@@ -1,14 +1,15 @@
 # ReadFlow — Postgres (Podman quadlet).
 #
 # Install (rootless):
-#   mkdir -p ~/.config/containers/systemd
-#   cp deploy/quadlet/*.container deploy/quadlet/*.timer deploy/quadlet/*.service \
+#   mkdir -p ~/.config/containers/systemd ~/.config/readflow
+#   cp deploy/quadlet/*.container deploy/quadlet/*.network \
+#      deploy/quadlet/*.timer deploy/quadlet/*.service \
 #      ~/.config/containers/systemd/
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now readflow-pg.service
 #
 # Secrets come from an EnvironmentFile the operator owns (mode 0600):
-#   /etc/readflow/readflow.env  (or ~/.config/readflow/readflow.env)
+#   ~/.config/readflow/readflow.env
 #   POSTGRES_USER=readflow
 #   POSTGRES_PASSWORD=<something long>
 #   POSTGRES_DB=readflow
@@ -20,13 +21,15 @@ After=network-online.target
 [Container]
 Image=docker.io/library/postgres:18
 ContainerName=readflow-pg
+# Private network shared with the api and web units. The database is
+# deliberately NOT published: only `readflow-api` can reach it. Add
+#   PublishPort=127.0.0.1:5432:5432
+# if you want to run psql from the host.
+Network=readflow.network
 # Postgres 18 mounts the volume at /var/lib/postgresql (not .../data).
 Volume=readflow-pgdata:/var/lib/postgresql
 Environment=TZ=UTC
 EnvironmentFile=%h/.config/readflow/readflow.env
-# Reachable only from the host (the api container runs on the host network or
-# joins this namespace); never publish it to the LAN.
-PublishPort=127.0.0.1:5432:5432
 HealthCmd=pg_isready -U readflow -d readflow
 HealthInterval=10s
 HealthRetries=10

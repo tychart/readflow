@@ -1,0 +1,9 @@
+# ReadFlow — private container network (Podman quadlet).
+#
+# One user-defined network for pg + api + web, so the containers reach each other
+# by name (`readflow-pg`, `readflow-api`) through aardvark-dns. This is what lets
+# the stack run with no published database port and no `host.containers.internal`
+# workarounds — the same isolation the compose stack gets from its default
+# network.
+[Network]
+NetworkName=readflow
