@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, vi } from "vitest";
 import { useAppStore } from "../../state/store";
@@ -282,17 +289,89 @@ test("shows the rendering batch while a batch is in flight", async () => {
         voice_id: "suzy",
         started_at: new Date(Date.now() - 3000).toISOString(),
       },
+      jobs: [
+        buildGroup({
+          chunks: [
+            buildChunk({
+              index: 3,
+              rank: 1,
+              status: "rendering",
+              is_rendering: true,
+              text: "Currently being synthesized.",
+            }),
+            buildChunk({
+              index: 4,
+              rank: 2,
+              status: "rendering",
+              is_rendering: true,
+              text: "Also in this batch.",
+            }),
+          ],
+        }),
+      ],
     }),
   );
   setStore();
 
   await renderInspector();
 
-  expect(screen.getByText(/Rendering now/i)).toBeInTheDocument();
+  const strip = within(screen.getByRole("region", { name: "Rendering now" }));
   expect(
-    screen.getByText(/2 chunks · voice suzy · English/),
+    strip.getByText(/2 chunks · voice suzy · English/),
   ).toBeInTheDocument();
-  expect(screen.getByText(/elapsed/i)).toBeInTheDocument();
+  expect(strip.getByText(/elapsed/i)).toBeInTheDocument();
+  // The chunks the batch is made of are listed, in the scheduler's dispatch
+  // order rather than the order the job groups happen to be rendered in.
+  const inFlight = strip
+    .getAllByRole("button")
+    .map((button) => button.textContent ?? "");
+  expect(inFlight).toHaveLength(2);
+  expect(inFlight[0]).toContain("#3");
+  expect(inFlight[0]).toContain("Chapter One");
+  expect(inFlight[0]).toContain("Currently being synthesized.");
+  expect(inFlight[1]).toContain("#4");
+  expect(inFlight[1]).toContain("Also in this batch.");
+});
+
+test("a chunk in the rendering strip opens its details", async () => {
+  const user = userEvent.setup();
+  mockFetch(
+    buildQueue({
+      active_batch: {
+        chunk_count: 1,
+        model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        language: "English",
+        voice_id: "suzy",
+        started_at: new Date(Date.now() - 3000).toISOString(),
+      },
+      jobs: [
+        buildGroup({
+          chunks: [
+            buildChunk({
+              index: 7,
+              rank: 1,
+              status: "rendering",
+              is_rendering: true,
+              text: "Strip selection target.",
+            }),
+          ],
+        }),
+      ],
+    }),
+  );
+  setStore();
+
+  await renderInspector();
+
+  const strip = within(screen.getByRole("region", { name: "Rendering now" }));
+  await user.click(
+    strip.getByRole("button", { name: /Strip selection target/i }),
+  );
+
+  // The same detail panel the lifecycle rows open.
+  const details = within(screen.getByLabelText("Chunk details"));
+  expect(details.getByText(/chunk #7 · v0/)).toBeInTheDocument();
+  expect(details.getByText(/Strip selection target/i)).toBeInTheDocument();
 });
 
 test("shows the predicted next batch when nothing is rendering", async () => {
@@ -305,17 +384,43 @@ test("shows the predicted next batch when nothing is rendering", async () => {
         voice_id: "suzy",
         started_at: null,
       },
+      jobs: [
+        buildGroup({
+          chunks: [
+            buildChunk({
+              index: 0,
+              rank: 1,
+              in_next_batch: true,
+              text: "First predicted.",
+            }),
+            buildChunk({
+              index: 1,
+              rank: 2,
+              in_next_batch: true,
+              text: "Second predicted.",
+            }),
+            buildChunk({
+              index: 2,
+              rank: 3,
+              in_next_batch: true,
+              text: "Third predicted.",
+            }),
+          ],
+        }),
+      ],
     }),
   );
   setStore();
 
   await renderInspector();
 
-  expect(screen.getByText(/Up next/i)).toBeInTheDocument();
+  const strip = within(screen.getByRole("region", { name: "Up next" }));
   expect(
-    screen.getByText(/3 chunks · voice suzy · English/),
+    strip.getByText(/3 chunks · voice suzy · English/),
   ).toBeInTheDocument();
   expect(screen.queryByText(/Rendering now/i)).not.toBeInTheDocument();
+  expect(strip.getByText(/First predicted/i)).toBeInTheDocument();
+  expect(strip.getByText(/Third predicted/i)).toBeInTheDocument();
 });
 
 test("clicking a pending chunk reveals its text, priority, and metadata", async () => {

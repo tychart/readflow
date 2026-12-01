@@ -106,39 +106,84 @@ function StatusChip({ status }: { status: string }) {
 
 function BatchStrip({
   batch,
+  chunks,
   label,
+  onSelect,
   live = false,
   elapsedSeconds = null,
 }: {
   batch: QueueBatch;
+  chunks: QueueChunk[];
   label: string;
+  onSelect: (item: QueueChunk) => void;
   live?: boolean;
   elapsedSeconds?: number | null;
 }) {
   return (
-    <div
-      className={`mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border px-4 py-3 ${
+    // A labelled region, not just a styled box: it groups the batch summary
+    // with the chunks it is made of, and gives assistive tech (and the tests)
+    // one name for "the batch currently in flight".
+    <section
+      aria-label={label}
+      className={`mb-4 overflow-hidden rounded-lg border ${
         live
           ? "border-[var(--amber)]/30 bg-[var(--amber)]/5"
           : "border-[var(--line)] bg-[var(--surface)]"
       }`}
     >
-      <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
-        {live && (
-          <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--amber)]" />
-        )}
-        {label}
-      </span>
-      <span className="text-xs text-[var(--ink-secondary)]">
-        {batch.chunk_count} chunk{batch.chunk_count === 1 ? "" : "s"} · voice{" "}
-        {batch.voice_id ?? "—"} · {batch.language ?? "—"}
-      </span>
-      {elapsedSeconds != null && (
-        <span className="text-xs text-[var(--ink-secondary)]">
-          {formatSeconds(elapsedSeconds)} elapsed
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
+        <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
+          {live && (
+            <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--amber)]" />
+          )}
+          {label}
         </span>
+        <span className="text-xs text-[var(--ink-secondary)]">
+          {batch.chunk_count} chunk{batch.chunk_count === 1 ? "" : "s"} · voice{" "}
+          {batch.voice_id ?? "—"} · {batch.language ?? "—"}
+        </span>
+        {elapsedSeconds != null && (
+          <span className="text-xs text-[var(--ink-secondary)]">
+            {formatSeconds(elapsedSeconds)} elapsed
+          </span>
+        )}
+      </div>
+      {chunks.length > 0 && (
+        <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
+          {chunks.map((item) => (
+            <button
+              className="flex w-full items-center gap-3 px-4 py-1.5 text-left transition hover:bg-[var(--surface-raised)]"
+              key={chunkKey(item)}
+              onClick={() => onSelect(item)}
+              type="button"
+            >
+              <StatusGlyph status={item.status} />
+              <span className="w-11 shrink-0 font-mono text-[11px] text-[var(--ink-secondary)]">
+                #{item.index}
+                {item.version > 0 ? ` v${item.version}` : ""}
+              </span>
+              {/* Two stacked lines, both truncating independently. Side by side
+                  the job title took its full width and squeezed the chunk text
+                  down to a single character on a 390px screen. */}
+              <span className="min-w-0 flex-1">
+                <span
+                  className="block truncate text-[11px] text-[var(--ink-secondary)]"
+                  title={item.job_title ?? "Untitled job"}
+                >
+                  {item.job_title ?? "Untitled job"}
+                </span>
+                <span
+                  className="block truncate text-xs text-[var(--ink-primary)]"
+                  data-batch-chunk-text=""
+                >
+                  {item.text.trim().slice(0, 120) || "(empty chunk)"}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -455,6 +500,29 @@ export function QueueInspector() {
   const jobs = snapshot?.jobs ?? [];
   const activeBatch = snapshot?.active_batch ?? null;
   const nextBatch = snapshot?.next_batch ?? null;
+  // The rows a batch is made of. Both lists are read from the chunk rows the
+  // snapshot already carries (`is_rendering` / `in_next_batch`), so the strip
+  // and the job lifecycle below can never disagree about what is in the batch.
+  // `rank` is the scheduler's own dispatch order; sorting by it keeps the strip
+  // in the order the GPU will (or did) take the chunks.
+  const batchChunks = useMemo(
+    () => jobs.flatMap((group) => group.chunks),
+    [jobs],
+  );
+  const renderingChunks = useMemo(
+    () =>
+      batchChunks
+        .filter((item) => item.is_rendering)
+        .sort((a, b) => a.rank - b.rank),
+    [batchChunks],
+  );
+  const nextBatchChunks = useMemo(
+    () =>
+      batchChunks
+        .filter((item) => item.in_next_batch && !item.is_rendering)
+        .sort((a, b) => a.rank - b.rank),
+    [batchChunks],
+  );
   // `started_at` is an ISO instant; the elapsed counter works in seconds.
   const elapsedSeconds =
     activeBatch?.started_at != null
@@ -507,13 +575,20 @@ export function QueueInspector() {
       {activeBatch && (
         <BatchStrip
           batch={activeBatch}
+          chunks={renderingChunks}
           elapsedSeconds={elapsedSeconds}
           label="Rendering now"
           live
+          onSelect={selectChunk}
         />
       )}
       {!activeBatch && nextBatch && (
-        <BatchStrip batch={nextBatch} label="Up next" />
+        <BatchStrip
+          batch={nextBatch}
+          chunks={nextBatchChunks}
+          label="Up next"
+          onSelect={selectChunk}
+        />
       )}
 
       {loadError && (

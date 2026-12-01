@@ -2852,6 +2852,22 @@ scheduler behavior debuggable, not just pretty.
   and `next_batch` (the real next dispatch, from the shared
   `_select_next_batch` helper). The UI shows a "Rendering now" strip with
   elapsed time and an "Up next" strip, and marks rows with a "Next" tag.
+- **The strips list the chunks they are made of**, not just a count: each row is
+  a button (job title, `#index`, chunk text) that opens the same detail panel as
+  the lifecycle rows below. The rows are read from the chunk payload the
+  snapshot already carries — `is_rendering` for the active batch, `in_next_batch`
+  for the prediction — and ordered by the scheduler's own `rank`, so the strip
+  can never disagree with the lifecycle table. That only works because
+  `RENDERING` is a pending status, and `_limit_chunks` never drops a pending
+  chunk even when the per-job row budget is exceeded;
+  `test_queue_snapshot_keeps_every_rendering_chunk_beyond_the_row_cap` pins it.
+  Do not introduce a second batch payload for this.
+- **Each strip is a labelled `<section aria-label="Rendering now">`**, so the
+  summary and its rows are one named region for assistive tech (and the specs).
+  The row stacks the job title above the chunk text and truncates both: side by
+  side, the title took its full width and squeezed the text to one character at
+  390px. `e2e/smoke.spec.ts` → "the queue tab lists the chunks of the batch being
+  rendered" pins the rows, the phone-width text width and no page overflow.
 - Selecting a chunk opens a detail panel with its text, priority reason (for
   pending chunks) or rendered duration (for written chunks), metadata, version
   switcher, pause/resume, and chunk reprocess (edit text + voice). All actions

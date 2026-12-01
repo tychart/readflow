@@ -86,6 +86,86 @@ function buildGapManifest() {
   };
 }
 
+/** One queue row, shaped like `QueueChunkResponse`. */
+function buildQueueChunk(
+  index: number,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    job_id: "job-1",
+    // Deliberately long: the batch strip must truncate, not widen the page.
+    job_title:
+      "A very long chapter title that must never widen the phone layout",
+    job_status: "rendering",
+    job_is_active_listening: true,
+    job_buffered_seconds: 12,
+    job_target_buffer_seconds: 60,
+    index,
+    version: 0,
+    status: "rendering",
+    plan_version: 1,
+    voice_id: "suzy",
+    language: "English",
+    model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    text: `Rendering chunk ${index} of the batch under inspection.`,
+    char_start: index * 21,
+    char_end: index * 21 + 20,
+    char_count: 20,
+    estimated_duration_seconds: 1.4,
+    duration_seconds: 0,
+    start_seconds: 0,
+    priority_band: 0,
+    priority_label: "Urgent",
+    priority_reason: "Active listener below the target buffer.",
+    rank: 1,
+    is_pending: true,
+    is_rendering: true,
+    in_next_batch: false,
+    created_at: "2025-11-15T18:04:11Z",
+    updated_at: "2025-11-15T18:04:11Z",
+    error: null,
+    versions: [{ version: 0, status: "rendering", deprecated: false }],
+    ...overrides,
+  };
+}
+
+/** An admin queue snapshot with two chunks in flight. */
+function buildQueueSnapshot() {
+  return {
+    generated_at: new Date().toISOString(),
+    queue_depth: 2,
+    active_batch: {
+      chunk_count: 2,
+      model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+      language: "English",
+      voice_id: "suzy",
+      started_at: new Date(Date.now() - 4000).toISOString(),
+    },
+    next_batch: null,
+    jobs: [
+      {
+        job_id: "job-1",
+        job_title:
+          "A very long chapter title that must never widen the phone layout",
+        job_status: "rendering",
+        job_is_active_listening: true,
+        job_buffered_seconds: 12,
+        job_target_buffer_seconds: 60,
+        model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        language: "English",
+        voice_id: "suzy",
+        total_chunks: 2,
+        written_chunks: 0,
+        pending_chunks: 2,
+        failed_chunks: 0,
+        unplanned_chars: 0,
+        chunks_truncated: false,
+        chunks: [buildQueueChunk(12), buildQueueChunk(13, { rank: 2 })],
+      },
+    ],
+  };
+}
+
 test.beforeEach(async ({ page }) => {
   // Signed in as an admin: the auth gate otherwise redirects every page below.
   await mockAuthenticatedSession(page);
@@ -1539,6 +1619,52 @@ for (const viewport of [
     ).toBe(true);
   });
 }
+
+test("the queue tab lists the chunks of the batch being rendered", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/admin/queue", async (route) => {
+    await route.fulfill({ json: buildQueueSnapshot() });
+  });
+
+  await page.goto("/admin");
+  await page.getByRole("tab", { name: "Queue" }).click();
+
+  // "Rendering now" is a named region grouping the batch summary with the
+  // chunks it is actually made of — not just a count.
+  const strip = page.getByRole("region", { name: "Rendering now" });
+  await expect(strip).toBeVisible();
+  await expect(
+    strip.getByText(/2 chunks · voice suzy · English/),
+  ).toBeVisible();
+  const rows = strip.getByRole("button");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("#12");
+  await expect(rows.nth(0)).toContainText("Rendering chunk 12");
+  await expect(rows.nth(1)).toContainText("#13");
+  await expect(rows.nth(1)).toContainText("Rendering chunk 13");
+
+  // The rows carry a long job title and long text on a phone: they truncate
+  // instead of widening the document (the sticky header would scroll away),
+  // and the chunk text keeps usable width instead of being squeezed out by the
+  // job title.
+  const rowBox = (await rows.nth(0).boundingBox())!;
+  expect(rowBox.width).toBeLessThanOrEqual(390);
+  const textWidth = await rows
+    .nth(0)
+    .evaluate(
+      (row) =>
+        row.querySelector<HTMLElement>("[data-batch-chunk-text]")
+          ?.clientWidth ?? 0,
+    );
+  expect(textWidth).toBeGreaterThan(150);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+});
 
 test("playback survives leaving the reader and keeps a mini-player", async ({
   page,

@@ -658,6 +658,37 @@ async def test_queue_snapshot_truncates_large_jobs_but_keeps_pending(services, m
     assert returned_indices == sorted(returned_indices)
 
 
+async def test_queue_snapshot_keeps_every_rendering_chunk_beyond_the_row_cap(services, monkeypatch):
+    """The admin batch strip is built from these rows, so the cap cannot hide them.
+
+    "Rendering now" lists the chunks in flight. It reads them from the job's
+    chunk rows rather than a second payload, which only works while the
+    per-job row cap always keeps `RENDERING` chunks. Low indices are exactly
+    what the "most recent history" slots would drop, so this pins the invariant
+    the UI depends on.
+    """
+    from app.jobs.models import ChunkStatus
+    from app.scheduler import service as scheduler_service
+
+    monkeypatch.setattr(scheduler_service, "QUEUE_SNAPSHOT_CHUNK_LIMIT", 4)
+    job = await _create_job(services, title="in flight beyond the cap")
+    chunks = [await _add_chunk(services, job, f"chunk {index}") for index in range(10)]
+    for index in (0, 5):
+        chunks[index].status = ChunkStatus.RENDERING
+    for index in (1, 2, 3, 6, 7, 8, 9):
+        chunks[index].status = ChunkStatus.WRITTEN
+
+    snapshot = await services.scheduler.queue_snapshot()
+    group = snapshot.jobs[0]
+
+    assert group.chunks_truncated is True
+    assert len(group.chunks) == 4
+    rendering = [chunk for chunk in group.chunks if chunk.is_rendering]
+    assert [chunk.index for chunk in rendering] == [0, 5]
+    # The strip orders its rows by the scheduler's own rank, so it needs one.
+    assert all(chunk.rank >= 1 for chunk in rendering)
+
+
 async def test_plan_ahead_window_controls_planning(services):
     from app.jobs.models import ChunkStatus
 
