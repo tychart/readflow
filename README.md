@@ -489,10 +489,10 @@ READFLOW_TTS_PROVIDER=fake podman compose -f compose.cpu.yml up -d
 
 | Tag | Meaning |
 |---|---|
-| `latest` | newest `main` commit, or the newest release |
-| `main`, `sha-<short>` | rolling branch / exact commit |
-| `1.2.3`, `1.2`, `v1.2.3` | release (from a `v*` git tag) |
+| `latest` | newest release |
+| `1.2.3`, `1.2`, `v1.2.3` | a release (created by the `Release` workflow) |
 | `-flash`, `-cpu` suffix | the corresponding api variant |
+| `main`, `sha-<short>` | legacy: published by the old per-push pipeline, no longer produced |
 
 The default api image does not include flash-attn and falls back to PyTorch SDPA. The
 `-flash` image is the accelerated one; select it by overriding the image:
@@ -503,31 +503,44 @@ READFLOW_API_IMAGE=ghcr.io/tychart/readflow-api:latest-flash podman compose up -
 
 ### Releases
 
-Versions come from the git tag only — there is no version file to bump:
+Releases are deliberate: **nothing is published on a push to `main`** — main only runs
+tests. Cut a release from the Actions tab:
 
-```bash
-git tag v1.2.3
-git push origin v1.2.3
+> Actions → **Release** → *Run workflow* → pick `patch`, `minor` or `major`
+
+One run does all of it, in order: compute the next `vX.Y.Z` from the newest tag, run
+the full CI suite against that commit (a red commit cannot ship), build and push the
+four images tagged `X.Y.Z`, `X.Y`, `vX.Y.Z` and `latest`, then create the annotated tag
+and the GitHub Release.
+
+Tagging and building share one run on purpose: a tag pushed by `GITHUB_TOKEN` does not
+trigger other workflows, so a tag-only workflow would never start an image build.
+
+```
+newest tag v0.1.0 + bump=patch
+  → tag      v0.1.1
+  → images   readflow-api:0.1.1, :0.1.1-flash, :0.1.1-cpu, readflow-web:0.1.1
+             (also 0.1, v0.1.1 and latest)
+  → release  v0.1.1 + generated notes + the commit log since v0.1.0
 ```
 
-That starts `.github/workflows/images.yml`, which publishes all four images tagged
-`1.2.3`, `1.2`, `v1.2.3` and `latest`, and — only after every image is pushed — creates
-a GitHub Release named `v1.2.3`. The release body is GitHub's generated changelog plus
-the commit log since the previous tag (generated notes only list pull requests, and this
-repo commits straight to `main`). The assets are the deployment bundle (`compose.yml`,
-`compose.cpu.yml`, `readflow.env.example`), so a released version can be downloaded and
-run without cloning this repo:
+The release assets are the deployment bundle (`compose.yml`, `compose.cpu.yml`,
+`readflow.env.example`), so a released version can be downloaded and run without
+cloning this repo:
 
 ```bash
-gh release download v1.2.3 --pattern 'compose*.yml'
+gh release download v0.1.1 --pattern 'compose*.yml'
 ```
 
 The env file is uploaded as `readflow.env.example` because GitHub strips a leading dot
-from asset names (`.env.example` arrives as `default.env.example`).
+from asset names (`.env.example` arrives as `default.env.example`). Generated notes only
+list pull requests and this repo commits straight to `main`, so the release job appends
+the commit subjects since the previous tag.
 
-Every push to `main` publishes the same four images as `latest` and `sha-<short>`,
-which is what `compose.yml` pulls by default. A superseded `main` run is cancelled
-automatically; a tag run never is.
+If image publishing fails, nothing is tagged. If the failure is in the final release
+step, the tag exists and the image tags are already pushed — rerun the release notes
+with `gh release create` rather than dispatching again (the next dispatch would compute
+`v0.1.2`).
 
 Pull requests build `web` and the CPU `api` image and boot them against a real Postgres
 (`Container check`), so an image that builds but cannot migrate fails before merge. The
@@ -575,8 +588,9 @@ reaches `/health` and exposes the built-in voices. Seconds, not minutes.
 
 ### How the images are built
 
-`.github/workflows/images.yml` publishes to GHCR on every push to `main`, on `v*` tags,
-and on manual dispatch — `latest`, the branch, `sha-<short>`, and semver tags, plus the
+`.github/workflows/release.yml` publishes to GHCR, and only when you dispatch it
+(Actions → **Release** → patch/minor/major). A push to `main` publishes nothing; it
+just runs tests. The release publishes `latest`, `X.Y.Z`, `X.Y`, `vX.Y.Z`, plus the
 `-flash` and `-cpu` variants.
 
 The api Dockerfile is multi-target: a shared Ubuntu 24.04 builder creates the venv (and

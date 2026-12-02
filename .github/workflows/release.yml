@@ -1,0 +1,283 @@
+name: Release
+
+# The one deliberate way to cut a release. Nothing publishes on a push to main —
+# main only runs CI.
+#
+#   Actions → Release → Run workflow → pick patch / minor / major
+#
+# One run does everything, in order:
+#   1. compute the next `vX.Y.Z` from the newest tag,
+#   2. run the full CI suite against this commit (a red commit cannot ship),
+#   3. build and push the four images with `X.Y.Z` / `X.Y` / `vX.Y.Z` / `latest`,
+#   4. create the annotated tag and the GitHub Release with the deployment bundle.
+#
+# Tagging and building live in the same run on purpose: a tag pushed by
+# `GITHUB_TOKEN` does not trigger other workflows, so a tag-only workflow would
+# never start a separate image build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump"
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write # create the tag and the Release
+  packages: write # push to GHCR
+
+concurrency:
+  # Two releases must never overlap, and an in-flight one is never cancelled.
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Releases are dispatched from main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::dispatch this from main (got $GITHUB_REF)"
+            exit 1
+          fi
+
+  version:
+    name: next version
+    runs-on: ubuntu-latest
+    needs: guard
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      series: ${{ steps.next.outputs.series }}
+      previous: ${{ steps.next.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - id: next
+        name: Compute the next version from the newest tag
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          # Only plain release tags participate in bumping; pre-release tags
+          # (`v0.2.0-rc1`) are excluded by the last grep. `|| true` matters:
+          # GitHub runs steps with `-eo pipefail`, so a repo with no matching tag
+          # would otherwise abort the step on grep's exit code.
+          previous="$(git tag --list 'v[0-9]*' --sort=-v:refname \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+          if [ -z "$previous" ]; then
+            previous="v0.0.0"
+          fi
+          core="${previous#v}"
+          IFS=. read -r major minor patch <<< "$core"
+          major="${major:-0}"; minor="${minor:-0}"; patch="${patch:-0}"
+          case "$BUMP" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+            *)
+              echo "::error::unknown bump '$BUMP'"
+              exit 1
+              ;;
+          esac
+          version="$major.$minor.$patch"
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists"
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "series=$major.$minor"
+            # Empty on the very first tagged release; used to append the commit
+            # log to the generated notes.
+            if [ "$previous" = "v0.0.0" ]; then echo "previous="; else echo "previous=$previous"; fi
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Releasing $tag"
+            echo
+            echo "- bump: \`$BUMP\` (from \`$previous\`)"
+            echo "- commit: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  ci:
+    name: CI
+    needs: guard
+    uses: ./.github/workflows/ci.yml
+
+  api:
+    name: api (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    needs: [version, ci]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `cuda` is the default image: PyTorch SDPA, Ampere or newer.
+          - variant: cuda
+            suffix: ""
+            target: cuda
+            build_args: ""
+          # Same CUDA base with the prebuilt flash-attn wheel.
+          - variant: flash
+            suffix: "-flash"
+            target: cuda
+            build_args: "INSTALL_FLASH_ATTN=1"
+          # CPU-only torch, no NVIDIA runtime.
+          - variant: cpu
+            suffix: "-cpu"
+            target: cpu
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Explicit tags instead of metadata-action's semver patterns: on a manual
+      # dispatch `github.ref` is `refs/heads/main`, so those patterns never fire.
+      - id: tags
+        name: Image tags
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SERIES: ${{ needs.version.outputs.series }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          {
+            echo "tags<<TAGS"
+            for tag in "$VERSION" "$SERIES" "v$VERSION" latest; do
+              echo "${REGISTRY}/${OWNER}/readflow-api:${tag}${SUFFIX}"
+            done
+            echo "TAGS"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: server
+          file: server/Dockerfile
+          target: ${{ matrix.target }}
+          build-args: ${{ matrix.build_args }}
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=readflow-api${{ matrix.suffix }}
+          cache-from: type=gha,scope=api-${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=api-${{ matrix.variant }}
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    needs: [version, ci]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: tags
+        name: Image tags
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SERIES: ${{ needs.version.outputs.series }}
+        run: |
+          {
+            echo "tags<<TAGS"
+            for tag in "$VERSION" "$SERIES" "v$VERSION" latest; do
+              echo "${REGISTRY}/${OWNER}/readflow-web:${tag}"
+            done
+            echo "TAGS"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: web
+          file: web/Dockerfile
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=readflow-web
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+  release:
+    name: tag + release
+    runs-on: ubuntu-latest
+    needs: [version, api, web]
+    steps:
+      # Full history + tags: the notes append `git log <previous>..<tag>`.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Create and push the annotated tag
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::$TAG already exists"
+            exit 1
+          fi
+          git tag -a "$TAG" -m "ReadFlow $VERSION" "$GITHUB_SHA"
+          git push origin "$TAG"
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PREVIOUS: ${{ needs.version.outputs.previous }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SERIES: ${{ needs.version.outputs.series }}
+        run: |
+          # GitHub strips a leading dot from asset names: `.env.example` arrives
+          # as `default.env.example`. Upload it under an explicit name instead.
+          cp .env.example readflow.env.example
+          gh release create "$TAG" \
+            --title "ReadFlow $TAG" \
+            --generate-notes \
+            --verify-tag \
+            compose.yml compose.cpu.yml readflow.env.example
+          # Generated notes only list pull requests, and this repo commits straight
+          # to main, so append the commit subjects since the previous release.
+          if [ -n "$PREVIOUS" ]; then
+            commit_log="$(git log --no-merges --pretty='- %s (%h)' "$PREVIOUS..$TAG")"
+            gh release edit "$TAG" --notes "$(gh release view "$TAG" --json body --jq .body)
+
+          ## Commits since ${PREVIOUS}
+
+          ${commit_log}"
+          fi
+          {
+            echo
+            echo "### Published \`$TAG\`"
+            echo
+            echo '```'
+            echo "${REGISTRY}/${OWNER}/readflow-api:${VERSION}"
+            echo "${REGISTRY}/${OWNER}/readflow-api:${VERSION}-flash"
+            echo "${REGISTRY}/${OWNER}/readflow-api:${VERSION}-cpu"
+            echo "${REGISTRY}/${OWNER}/readflow-web:${VERSION}"
+            echo '```'
+            echo
+            echo "Also tagged \`${SERIES}\`, \`${TAG}\` and \`latest\`."
+          } >> "$GITHUB_STEP_SUMMARY"

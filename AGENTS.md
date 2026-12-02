@@ -507,30 +507,43 @@ One clock, one wire format:
 
 ### Images, releases and rootless Podman
 
-`.github/workflows/images.yml` is the publisher and `.github/workflows/container-check.yml`
-is the pull-request guard:
+`.github/workflows/release.yml` is the publisher and
+`.github/workflows/container-check.yml` is the pull-request guard:
 
-- push to `main` → all four variants (`api`, `api-flash`, `api-cpu`, `web`) as
-  `latest` + `sha-<short>`; a superseded branch run is cancelled.
-- push a `v*` tag → the same four with `X.Y.Z` / `X.Y` / `vX.Y.Z` (the tag is the
-  only version source; nothing in the tree is bumped), then a `release` job that
-  runs **only after every image is pushed** and creates a GitHub Release with
-  generated notes plus `compose.yml`, `compose.cpu.yml` and
-  `readflow.env.example` as assets. It never cancels a tag run and never
-  overwrites an existing release. Two details are load-bearing: the env file is
-  uploaded under that name because GitHub strips a leading dot from asset names
-  (`.env.example` landed as `default.env.example`), and the job checks out with
-  `fetch-depth: 0` + `fetch-tags: true` so it can append
-  `git log <previous>..<tag>` — generated notes only list pull requests, and
-  this repo commits straight to `main`, so the body would otherwise be a single
-  changelog link. The commit-log append is skipped on the first tagged release.
+- **A push to `main` publishes nothing.** Main runs `CI` only; the old
+  per-push `images.yml` is gone. The user releases at most weekly, so an
+  automatic image build on every push bought nothing and cost ~27 minutes.
+- **`Release` is `workflow_dispatch` only** (Actions → Release → patch/minor/major).
+  One run: compute the next `vX.Y.Z` from the newest tag, call the reusable `CI`
+  workflow (`workflow_call`) so a red commit cannot ship, build and push the
+  four variants tagged `X.Y.Z` / `X.Y` / `vX.Y.Z` / `latest` (+ `-flash` /
+  `-cpu`), then create the annotated tag and the GitHub Release.
+- **Tagging and building must stay in the same run.** A tag pushed by
+  `GITHUB_TOKEN` does not trigger other workflows, so a "tag, and let the tag
+  trigger the build" design would silently publish nothing.
+- **Tags are computed, not derived from `github.ref`.** On a dispatch the ref is
+  `refs/heads/main`, so `metadata-action`'s semver patterns can never fire; the
+  tag list is built explicitly in a step. The version step uses
+  `fetch-depth: 0` + `fetch-tags: true`, ignores pre-release tags, and needs
+  `|| true` after the `grep` because GitHub runs steps with `-eo pipefail`
+  (without it a repo with no matching tag aborts the step silently).
+- The release job checks out full history + tags too, so it can append
+  `git log <previous>..<tag>`: generated notes only list pull requests and this
+  repo commits straight to `main`, so the body would otherwise be one changelog
+  link. The append is skipped on the first tagged release.
+- The env file is uploaded as `readflow.env.example` because GitHub strips a
+  leading dot from asset names (`.env.example` landed as `default.env.example`).
+- `concurrency: group: release, cancel-in-progress: false` — two releases never
+  overlap and an in-flight one is never cancelled.
+- A failure before the images finish leaves **no tag at all**. A failure in the
+  final release step leaves the tag and the images already pushed: finish it
+  with `gh release create` rather than dispatching again (the next dispatch
+  computes the following version).
 - pull request → builds `web` + the CPU `api` only, with `cache-from` but never
   `cache-to` (a PR must not evict the shared cache), asserts the image has a
   migration entrypoint, boots it against a real Postgres, and checks
   `alembic_version` is populated. The CUDA variants are deliberately not built
   per PR: the multi-GB torch layers would dominate every PR.
-- `flavor: suffix=...` is applied conditionally (`matrix.suffix != '' ? ... :
-  ''`) so the default image keeps unsuffixed tags.
 
 Rootless rules (compose and quadlet are kept in lockstep, and both were verified
 under rootless Podman 6): use `shm_size`/`ShmSize` instead of `ipc: host` (a
@@ -2430,8 +2443,8 @@ GitHub Actions currently runs:
 - `e2e`
 - `Container check` (pull requests: build + boot `web` and the CPU `api`,
   verify migrations against a real Postgres)
-- `Images` (push to `main` / `v*` tag / manual: build and push all four images;
-  a tag also creates the GitHub Release with the deployment bundle)
+- `Release` (manual dispatch only: compute the next version, run `CI` as a gate,
+  build and push the four images, create the tag and the GitHub Release)
 
 It does **not** run real GPU-backed model tests.
 
@@ -2529,8 +2542,8 @@ Production / GPU installs use one of:
   `uv sync --group dev --extra cuda --extra flash`)
 - the published container images (see the container section below)
 
-**Three api variants plus one web image are published to GHCR by
-`.github/workflows/images.yml`:**
+Four runtime images are published to GHCR, and **only** by the manual `Release`
+workflow:
 
 - `ghcr.io/tychart/readflow-api` — CUDA, PyTorch SDPA (Ampere-or-newer default)
 - `ghcr.io/tychart/readflow-api:<tag>-flash` — CUDA, prebuilt flash-attn
@@ -2539,9 +2552,9 @@ Production / GPU installs use one of:
   `/api` + `/api/ws` to the api (same-origin, so the frontend's relative paths
   keep working with no CORS and no build-time backend URL)
 
-A `v*` tag additionally creates a GitHub Release after all four images are
-pushed, with generated notes and `compose.yml` / `compose.cpu.yml` /
-`.env.example` attached. See "Images, releases and rootless Podman".
+The same run creates the annotated `vX.Y.Z` tag and the GitHub Release with
+`compose.yml`, `compose.cpu.yml` and `readflow.env.example` attached. A push to
+`main` publishes nothing at all. See "Images, releases and rootless Podman".
 
 `compose.yml` at the repo root is the end-user entry point and can both pull and
 **build from the checkout** (`compose up -d --build`), so local development needs
@@ -3296,8 +3309,9 @@ Container distribution round (two passes):
 5. **compose builds from source.** `compose.yml`/`compose.cpu.yml` carry `build:`
    as well as `image:`, so `podman compose up -d --build` is the whole dev flow;
    `scripts/compose-smoke.sh` is the seconds-long image check.
-6. **CI publishing.** `.github/workflows/images.yml` builds and pushes all
-   variants to GHCR with buildx caches on main, tags, and manual dispatch.
+6. **CI publishing.** `.github/workflows/release.yml` builds and pushes all
+   variants to GHCR with buildx caches. It is manual-dispatch only (patch/minor/
+   major); main pushes publish nothing.
 
 Render-ahead / stall round:
 
@@ -3623,10 +3637,13 @@ Release and container-correctness round:
 2. **Layer caching.** `uv sync --no-install-project` on the lockfiles only, then
    `COPY app/`, then a second sync. A Python edit no longer rebuilds the torch
    layer (the CPU image rebuilds in ~48 s from cache).
-3. **A release system.** `Images` publishes all four variants from `main` and
-   from a `v*` tag; a tag also creates a GitHub Release (generated notes +
-   `compose.yml`, `compose.cpu.yml`, `.env.example`) only after every image is
-   pushed. The git tag is the only version source.
+3. **A release system.** `Release` is a single manual workflow: it computes the
+   next `vX.Y.Z` from the newest tag, gates on a real `CI` run, builds the four
+   variants, then creates the annotated tag and the GitHub Release (generated
+   notes + commit log + `compose.yml`, `compose.cpu.yml`,
+   `readflow.env.example`). A push to `main` publishes nothing — an earlier
+   version published all four images per push, which cost ~27 minutes each time
+   for a release cadence of at most weekly.
 4. **PR-time container check.** `Container check` builds `web` + the CPU `api`,
    asserts the migration entrypoint, boots the image against Postgres and verifies
    `alembic_version`, and checks the baked-in voices on the filesystem. It uses
