@@ -1,14 +1,21 @@
 name: Container check
 
-# Builds the two images a pull request can break for cheap — `web` and the CPU
-# `api` — pushes nothing, and boots them against a real Postgres. The CUDA and
-# flash variants are covered by `Images` on main and on release tags, because
-# they cost a multi-GB torch pull that would dominate every PR.
+# Builds the two cheap images — `web` and the CPU `api` — pushes nothing, and
+# boots them against a real Postgres. Runs on every pull request *and* on every
+# push to main, so a Dockerfile, lockfile or entrypoint break is caught on the
+# commit that caused it instead of at the next release (main publishes nothing
+# by itself; see `release.yml`).
 #
-# `cache-from` only (never `cache-to`): PR runs reuse the cache the Images
+# The CUDA and flash variants are not built here: each costs a multi-GB torch
+# pull, which would dominate every run. They are built by `Release`.
+#
+# `cache-from` only (never `cache-to`): these runs reuse the cache the release
 # workflow maintains and cannot evict it.
 on:
   pull_request:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read

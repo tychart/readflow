@@ -542,10 +542,11 @@ step, the tag exists and the image tags are already pushed — rerun the release
 with `gh release create` rather than dispatching again (the next dispatch would compute
 `v0.1.2`).
 
-Pull requests build `web` and the CPU `api` image and boot them against a real Postgres
-(`Container check`), so an image that builds but cannot migrate fails before merge. The
-CUDA variants are not built per PR: the multi-gigabyte torch layers would dominate every
-PR and evict the shared build cache.
+Every pull request **and every push to `main`** builds `web` and the CPU `api` image
+and boots them against a real Postgres (`Container check`), so an image that builds but
+cannot migrate fails on the commit that caused it instead of at the next release. The
+CUDA variants are not built there: the multi-gigabyte torch layers would dominate every
+run.
 
 ### Rootless Podman
 

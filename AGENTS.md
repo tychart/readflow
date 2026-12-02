@@ -508,11 +508,12 @@ One clock, one wire format:
 ### Images, releases and rootless Podman
 
 `.github/workflows/release.yml` is the publisher and
-`.github/workflows/container-check.yml` is the pull-request guard:
+`.github/workflows/container-check.yml` is the build-only guard:
 
-- **A push to `main` publishes nothing.** Main runs `CI` only; the old
-  per-push `images.yml` is gone. The user releases at most weekly, so an
-  automatic image build on every push bought nothing and cost ~27 minutes.
+- **A push to `main` publishes nothing.** Main runs `CI` plus the build-only
+  `Container check`; the old per-push `images.yml` is gone. The user releases at
+  most weekly, so an automatic image build on every push bought nothing and cost
+  ~27 minutes.
 - **`Release` is `workflow_dispatch` only** (Actions → Release → patch/minor/major).
   One run: compute the next `vX.Y.Z` from the newest tag, call the reusable `CI`
   workflow (`workflow_call`) so a red commit cannot ship, build and push the
@@ -544,11 +545,13 @@ One clock, one wire format:
   final release step leaves the tag and the images already pushed: finish it
   with `gh release create` rather than dispatching again (the next dispatch
   computes the following version).
-- pull request → builds `web` + the CPU `api` only, with `cache-from` but never
-  `cache-to` (a PR must not evict the shared cache), asserts the image has a
-  migration entrypoint, boots it against a real Postgres, and checks
-  `alembic_version` is populated. The CUDA variants are deliberately not built
-  per PR: the multi-GB torch layers would dominate every PR.
+- pull request **and push to main** → builds `web` + the CPU `api` only, with
+  `cache-from` but never `cache-to` (a run must not evict the shared cache),
+  asserts the image has a migration entrypoint, boots it against a real
+  Postgres, and checks `alembic_version` is populated. Running it on main too is
+  what catches a Dockerfile/lockfile/entrypoint break on the commit that caused
+  it, instead of at the next release. The CUDA variants are deliberately not
+  built here: the multi-GB torch layers would dominate every run.
 
 Rootless rules (compose and quadlet are kept in lockstep, and both were verified
 under rootless Podman 6): use `shm_size`/`ShmSize` instead of `ipc: host` (a
@@ -2446,8 +2449,8 @@ GitHub Actions currently runs:
 - `web-ci`
 - `server-ci`
 - `e2e`
-- `Container check` (pull requests: build + boot `web` and the CPU `api`,
-  verify migrations against a real Postgres)
+- `Container check` (pull requests and pushes to main: build + boot `web` and
+  the CPU `api`, verify migrations against a real Postgres)
 - `Release` (manual dispatch only: compute the next version, run `CI` as a gate,
   build and push the four images, create the tag and the GitHub Release)
 
