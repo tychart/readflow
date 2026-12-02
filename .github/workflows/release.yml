@@ -236,6 +236,11 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          # An annotated tag records a committer, and a fresh runner has no git
+          # identity (`fatal: empty ident name ... not allowed`). Use the bot
+          # identity so the tag is attributable.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
             echo "::error::$TAG already exists"
             exit 1
