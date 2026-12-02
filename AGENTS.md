@@ -531,6 +531,11 @@ One clock, one wire format:
   `git log <previous>..<tag>`: generated notes only list pull requests and this
   repo commits straight to `main`, so the body would otherwise be one changelog
   link. The append is skipped on the first tagged release.
+- The release job sets `git config user.name/user.email` before `git tag -a`:
+  a fresh runner has no committer identity and the tag step dies with
+  `fatal: empty ident name ... not allowed`. That failure is harmless — it
+  happens before the tag exists, so re-dispatching recomputes the same version —
+  but it cost a full image build to discover.
 - The env file is uploaded as `readflow.env.example` because GitHub strips a
   leading dot from asset names (`.env.example` landed as `default.env.example`).
 - `concurrency: group: release, cancel-in-progress: false` — two releases never
