@@ -135,6 +135,30 @@ Practical implication for future agents:
 
 The user cares more about a stable, debuggable implementation than preserving a previous abstraction.
 
+### 6. Never push to `main` — branch first, push at the end of the day
+
+The user stated this explicitly (2026-12-11): **a push to `main` starts the lengthy
+GitHub Actions run** (CI + the container check build), so pushing every finished
+change is expensive and unwanted.
+
+Behave this way instead:
+
+- **Committed work is the checkpoint, not pushed work.** `git commit` locally as
+often as useful (several commits per task is fine); do not `git push` to `main`.
+- **If you are on `main` when work begins, create an ephemeral branch and switch to
+it first** (`fix/<slug>` / `feat/<slug>`), commit there, and keep working on that
+branch.
+- Neither `CI` nor `Container check` runs on a plain branch push — both trigger on
+`main` or on a pull request — so pushing the branch costs nothing. Opening a pull
+request does run them, which is the point at which the work is ready for review.
+- Merge into `main` only when the user says the work is ready (a merge to `main` is
+what triggers the full pipeline), or when they ask for the push.
+- At the end of a work session the user may want everything pushed; ask or wait for
+their signal rather than doing it per change.
+
+This overrides any general "commit and push" habit (including the `git-commit`
+skill's final `git push` step): in this repo, commit freely and push deliberately.
+
 ## Current Architecture Snapshot
 
 ## Repo layout
