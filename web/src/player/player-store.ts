@@ -217,19 +217,20 @@ interface PlayerStore extends PlayerOutputs {
   job: PlayerJob | null;
   /** The flat stream manifest handed to the media hook. */
   manifest: JobManifest | null;
-  /** The current chapter's chunks (timeline, waveforms). */
+  /**
+   * The current chapter's whole timeline (waveforms, slots). It starts at the
+   * job's first chunk even when the stream was opened at a later one, so the bar
+   * always spans the document and the playhead sits at the real job time.
+   */
   chunks: Chunk[];
   /** Total length of the current chapter's *job* (a resume starts mid-chapter). */
   durationSeconds: number;
-  /** First job-timeline second this chapter contributes (the resume point). */
-  chapterStartSeconds: number;
   /**
-   * End of the current chapter in its own timeline (`audioStart + duration`).
-   * The stream may hold several chapters, so the timeline surfaces must clamp
-   * their playable range to this — otherwise the strip covers the whole playlist
-   * while only one chapter is drawn.
+   * Job-timeline second where this chapter's **loaded audio** starts (the resume
+   * point). The timeline itself starts at 0; this only converts the playhead
+   * into a position inside the contiguous run.
    */
-  chapterEndSeconds: number;
+  chapterAudioStartSeconds: number;
   /** `streamSeconds + anchorOffsetSeconds` is the current chapter's job time. */
   anchorOffsetSeconds: number;
   /** The current chapter's first chunk index (the reader's playback model). */
@@ -284,12 +285,9 @@ function describeChapter(
           previousJobId: chapter.previousJobId,
         }
       : null,
-    chunks: chapter?.chunks ?? [],
+    chunks: chapter?.timelineChunks ?? chapter?.chunks ?? [],
     durationSeconds: chapter?.jobDurationSeconds ?? 0,
-    chapterStartSeconds: chapter?.audioStartSeconds ?? 0,
-    chapterEndSeconds: chapter
-      ? chapter.audioStartSeconds + chapter.durationSeconds
-      : 0,
+    chapterAudioStartSeconds: chapter?.audioStartSeconds ?? 0,
     // Stream seconds are element time; job seconds are the chapter's timeline.
     anchorOffsetSeconds: chapter
       ? chapter.audioStartSeconds - chapter.streamStartSeconds
@@ -316,8 +314,7 @@ const EMPTY_PLAYLIST = {
   manifest: null,
   chunks: [] as Chunk[],
   durationSeconds: 0,
-  chapterStartSeconds: 0,
-  chapterEndSeconds: 0,
+  chapterAudioStartSeconds: 0,
   anchorOffsetSeconds: 0,
   anchorIndex: 0,
   pendingSeekStreamSeconds: null,

@@ -103,6 +103,19 @@ describe("chunksAhead", () => {
 });
 
 describe("writtenRunFromManifest", () => {
+  test("keeps the contiguous written run from an anchor", () => {
+    const run = writtenRunFromManifest(
+      {
+        mime_type: "x",
+        init_segment_url: null,
+        audio_epoch: 0,
+        chunks: [chunk(0), chunk(1), chunk(2), chunk(3), chunk(4)],
+      },
+      2,
+    );
+    expect(run.map((entry) => entry.index)).toEqual([2, 3, 4]);
+  });
+
   test("keeps the contiguous written run from the start", () => {
     const run = writtenRunFromManifest({
       mime_type: "x",
@@ -173,6 +186,36 @@ describe("ensureStreamAhead", () => {
     openChapter({ nextJobId: null });
     await ensureStreamAhead();
     expect(getJob).not.toHaveBeenCalled();
+  });
+
+  test("refreshes an anchored chapter without pulling in earlier chunks", async () => {
+    // The stream opened at chunk 2 of a job still rendering; chunks 0..3 are
+    // written upstream, but only 2 and 3 belong to this chapter's stream.
+    openChapter({
+      isTerminal: false,
+      audioStartSeconds: 8,
+      chunks: [chunk(2)],
+      durationSeconds: 4,
+      jobDurationSeconds: 16,
+      timelineChunks: [chunk(0), chunk(1), chunk(2)],
+    });
+    getManifest.mockResolvedValue({
+      mime_type: "x",
+      init_segment_url: "/init.mp4",
+      audio_epoch: 0,
+      chunks: [chunk(0), chunk(1), chunk(2), chunk(3)],
+    } as never);
+
+    await ensureStreamAhead();
+
+    const state = usePlayerStore.getState();
+    expect(state.chapters[0].chunks.map((entry) => entry.index)).toEqual([
+      2, 3,
+    ]);
+    // Chunks before the anchor never re-enter the element: it does not contain
+    // them, and appending them at stream 0 would play the wrong audio.
+    expect(state.manifest?.chunks.map((entry) => entry.index)).toEqual([0, 1]);
+    expect(state.chapters[0].timelineChunks).toHaveLength(4);
   });
 
   test("refreshes a chapter that is still rendering instead of moving on", async () => {

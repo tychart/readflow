@@ -83,11 +83,15 @@ async function refreshChapterChunks(chapter: PlaylistChapter): Promise<void> {
   // flight; writing then would apply this chapter's chunks to another stream.
   if (!chapterByJobId(usePlayerStore.getState().chapters, chapter.jobId))
     return;
-  const chunks = writtenRunFromManifest(manifest);
+  // Only this chapter's contribution: a chapter that resumed mid-job must never
+  // be handed the job's earlier chunks, which the element does not contain.
+  const anchorIndex = chapter.chunks[0]?.index ?? 0;
+  const chunks = writtenRunFromManifest(manifest, anchorIndex);
   if (chunks.length <= chapter.chunks.length) return;
   usePlayerStore.getState().syncChapter({
     ...chapter,
     chunks,
+    timelineChunks: activeChunksFromManifest(manifest),
     durationSeconds: chunks.reduce(
       (total, chunk) => total + chunk.duration_seconds,
       0,
@@ -95,22 +99,36 @@ async function refreshChapterChunks(chapter: PlaylistChapter): Promise<void> {
   });
 }
 
-/**
- * The contiguous written run from the chapter's start, taken from a manifest.
- *
- * Deliberately manifest-only: the job detail carries the whole source text, and
- * refreshing a rendering chapter must not pull a book over the wire.
- */
-export function writtenRunFromManifest(manifest: JobManifest): Chunk[] {
-  const active = deriveActiveChunks(
+/** One active take per index, in index order (the chapter's whole timeline). */
+function activeChunksFromManifest(manifest: JobManifest): Chunk[] {
+  return deriveActiveChunks(
     manifest.chunks,
     deriveActiveVersionMap(manifest.chunks, undefined),
   ).sort((left, right) => left.index - right.index);
+}
+
+/**
+ * The contiguous written run from `fromIndex` onward, taken from a manifest.
+ *
+ * Deliberately manifest-only: the job detail carries the whole source text, and
+ * refreshing a rendering chapter must not pull a book over the wire. `fromIndex`
+ * is the chapter's first contributed chunk: a chapter that resumed mid-job owns
+ * only the audio from there, and the run has to start at that chunk rather than
+ * at zero.
+ */
+export function writtenRunFromManifest(
+  manifest: JobManifest,
+  fromIndex = 0,
+): Chunk[] {
+  const active = activeChunksFromManifest(manifest);
   const run: Chunk[] = [];
+  let expected = fromIndex;
   for (const chunk of active) {
-    if (chunk.index !== run.length) break;
+    if (chunk.index < fromIndex) continue;
+    if (chunk.index !== expected) break;
     if (chunk.status !== "written" || !chunk.segment_url) break;
     run.push(chunk);
+    expected += 1;
   }
   return run;
 }

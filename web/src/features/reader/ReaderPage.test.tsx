@@ -507,8 +507,12 @@ test("asks the backend to render the rest of the job", async () => {
   await waitFor(() =>
     expect(screen.getByText("Reader job")).toBeInTheDocument(),
   );
+  // The player adopts the chapter asynchronously; wait for its control rather
+  // than assuming the first render already shows it.
   await user.click(
-    screen.getByRole("button", { name: /Render the rest of this job now/ }),
+    await screen.findByRole("button", {
+      name: /Render the rest of this job now/,
+    }),
   );
 
   const renderCall = fetchMock.mock.calls.find(([input]) =>

@@ -324,6 +324,9 @@ export function ReaderPage() {
         chunks: activeChunks.filter(
           (chunk) => chunk.index >= playbackAnchorIndex,
         ),
+        // The bar spans the whole document even though the stream only carries
+        // the audio from the anchor.
+        timelineChunks: activeChunks,
         audioStartSeconds: chunkStartSeconds(activeChunks, playbackAnchorIndex),
         // The chapter's full job length, for the clock (a resume starts
         // mid-chapter, so the contributed audio alone is not the total).
@@ -490,18 +493,26 @@ export function ReaderPage() {
   const activeProgress = useMemo(
     () =>
       isPlaybackJob
-        ? // `timelineSeconds` is the chapter's own clock (stream time rebased to
-          // its first chunk), which is what `contiguousReadyChunks` accumulates
-          // from. Using the raw stream time made the spoken point drift a whole
-          // chapter behind once the playlist had more than one chapter.
-          deriveActiveChunkProgress(contiguousReadyChunks, now.timelineSeconds)
+        ? // `contiguousReadyChunks` accumulates from the playback anchor, so the
+          // position is the job-anchored timeline minus where the loaded audio
+          // starts. Using `timelineSeconds` alone overshot the run by the anchor
+          // offset once a chapter opened part-way through.
+          deriveActiveChunkProgress(
+            contiguousReadyChunks,
+            Math.max(0, now.timelineSeconds - now.chapterAudioStartSeconds),
+          )
         : // Another chapter is playing, so this document has no spoken point.
           {
             activeChunkIndex: null,
             fillByIndex: new Map<number, number>(),
             playedIndexes: new Set<number>(),
           },
-    [contiguousReadyChunks, isPlaybackJob, now.timelineSeconds],
+    [
+      contiguousReadyChunks,
+      isPlaybackJob,
+      now.chapterAudioStartSeconds,
+      now.timelineSeconds,
+    ],
   );
 
   /**
@@ -920,14 +931,11 @@ export function ReaderPage() {
     if (now.playIntent || now.isPlaying) pausePlaybackIntent();
     else resumePlayback();
   }, [now.isPlaying, now.playIntent]);
-  // The timeline surfaces work in the *chapter's* own timeline (their slots are
-  // laid out from its first chunk); the transport speaks job seconds, so the
-  // chapter's start converts between them.
+  // The bars lay their slots out from the job's first chunk, so a click is
+  // already a job position — the transport's own coordinate.
   const handleBarSeek = useCallback(
-    (_chunkIndex: number, chapterSeconds: number) => {
-      seekToJobSeconds(
-        chapterSeconds + usePlayerStore.getState().chapterStartSeconds,
-      );
+    (_chunkIndex: number, jobSeconds: number) => {
+      seekToJobSeconds(jobSeconds);
     },
     [],
   );

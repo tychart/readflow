@@ -1510,22 +1510,33 @@ around 150px of the 220px range).
 
 ### Playhead coordinate rule (protect against a seek-position bug)
 
-`WaveformTimeline` renders slots in **job-timeline coordinates** (0 = start of
-the first slot). Its playhead prop (`playheadSeconds`) and playable-range prop
+`WaveformTimeline` renders slots in **job-timeline coordinates** (0 = the job's
+first chunk). Its playhead prop (`playheadSeconds`) and playable-range prop
 (`renderedDurationSeconds`) MUST be passed in those same coordinates.
 
 The player's `currentTimeSeconds`/`renderedDurationSeconds` are
 **stream-normalized** — the media stream resets to 0 at the playback anchor —
 so they must be shifted by `anchorOffset` before reaching the timeline.
-`ReaderPage` owns this conversion: `displayTimeSeconds` (clock + timeline
-playhead) and `displayRenderedDurationSeconds` (timeline playhead maximum).
+`useNowPlaying` owns this conversion (`playheadSeconds`/`timelineSeconds` are
+`currentTimeSeconds + anchorOffsetSeconds`, clamped to the job's end), and
+`ReaderPage` only forwards those numbers.
 
-Historical bug this protects against: when a stream-normalized position leaked
-into the timeline, any seek to a later chunk made the amber fill jump to the
-beginning of the timeline and sweep from the left, because the playhead was
-compared against wrong coordinates. Do not "fix" playhead drift by re-deriving
-positions inside `WaveformTimeline`; the coordinate conversion belongs in
-`ReaderPage`/`Playbar`.
+The bar is **job-anchored even when the stream only carries the tail**. A
+chapter opened at the last chunk keeps the job's whole timeline, so jumping to
+28:48 of a 30-minute job shows a strip that spans the job with the playhead at
+28:48 — not a one-chunk strip that sweeps from 0. Two lists make that work and
+must not be merged: `PlaylistChapter.chunks` is the **stream contribution**
+(from `audioStartSeconds`, what the pump appends), while
+`timelineChunks` is the **whole job**. `chapterAudioStartSeconds` is the job
+second where the loaded audio begins; subtract it from `timelineSeconds` to get
+a position inside the contiguous run (that is what `deriveActiveChunkProgress`
+and the reader's spoken-chunk derivation expect).
+
+Historical bugs this protected against: a stream-normalized position leaking
+into the timeline (the fill jumped to the left after a seek), and an anchored
+chapter being displayed from its anchor (the clock and strip disagreed). Do not
+"fix" playhead drift by re-deriving positions inside `WaveformTimeline`; the
+coordinate conversion belongs in `useNowPlaying`.
 
 Drag-seeking commits exactly one `onSeek` on pointer-up; while dragging, the
 fill previews the pointer position via local `dragPreviewSeconds` (standard
@@ -3814,6 +3825,26 @@ Shared-dialog round:
    replaced writing `Number(value)` through to the store on every keystroke,
    where an empty string became `0` and got clamped to the minimum (the "it
    always keeps one digit" bug).
+
+Job-anchored playhead round:
+
+1. **The timeline spans the job, not the loaded tail.** A chapter now keeps
+   `timelineChunks` (every active chunk of the document) separately from
+   `chunks` (only what the stream carries from the anchor). Jumping to the last
+   chunk of a 30-minute job shows 28:48 on the strip and clock instead of a
+   one-chunk bar that started at 0:00, while the pump still appends only the
+   tail.
+2. **`chapterStartSeconds` became `chapterAudioStartSeconds`** (the job second
+   where the loaded audio begins). `timelineSeconds` is now directly job
+   seconds; the audio-start offset is only subtracted when mapping into the
+   contiguous run.
+3. **The chapter refresh respects the anchor.** `writtenRunFromManifest` takes
+   the chapter's first contributed chunk, so a rendering chapter that resumed
+   mid-job can no longer pull the job's earlier chunks into the element (they
+   are not in it, so appending them played the wrong audio).
+4. **The clock no longer double-counts a reprocessed chunk.** `knownDurationOf`
+   sums the live take of each index; deriving it from the raw record list (which
+   keeps superseded takes) inflated the job duration.
 
 Trash navigation round:
 

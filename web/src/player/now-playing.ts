@@ -43,10 +43,12 @@ export interface NowPlaying {
   timelineRenderedSeconds: number;
   /** The chapter's full job length (the clock's total). */
   durationSeconds: number;
-  /** First job-timeline second this chapter contributes. */
-  chapterStartSeconds: number;
-  /** End of the current chapter in its own timeline. */
-  chapterEndSeconds: number;
+  /**
+   * Job-timeline second where this chapter's loaded audio begins (a resume
+   * point). Subtracting it from `timelineSeconds` gives a position inside the
+   * contiguous run; the timeline itself is always job-anchored.
+   */
+  chapterAudioStartSeconds: number;
   isPlaying: boolean;
   playIntent: boolean;
   isWaitingForData: boolean;
@@ -90,8 +92,7 @@ export function useNowPlaying(): NowPlaying {
       renderedDurationSeconds: s.renderedDurationSeconds,
       pendingSeekJobSeconds: s.pendingSeekJobSeconds,
       durationSeconds: s.durationSeconds,
-      chapterStartSeconds: s.chapterStartSeconds,
-      chapterEndSeconds: s.chapterEndSeconds,
+      chapterAudioStartSeconds: s.chapterAudioStartSeconds,
       isActuallyPlaying: s.isActuallyPlaying,
       playIntent: s.playIntent,
       isWaitingForData: s.isWaitingForData,
@@ -116,23 +117,29 @@ export function useNowPlaying(): NowPlaying {
   );
 
   /**
-   * The chapter's own clock: stream seconds rebased to its first chunk.
+   * The playhead in job-timeline seconds — the coordinate every surface shows.
    *
-   * The slot list is built from that chapter's chunks, which accumulate from
-   * zero, so every derivation that walks them must use this — not the raw
-   * stream time, which only coincides in the first chapter of a session.
+   * The stream resets to 0 at the playback anchor, so this adds the anchor's job
+   * offset back. The timeline is job-anchored even when only the tail of the
+   * chapter is loaded, which is what keeps a jump to the last chunk from reading
+   * as 0:00.
    */
-  const chapterSeconds = Math.max(
+  const jobSeconds = state.currentTimeSeconds + state.anchorOffsetSeconds;
+
+  /**
+   * Position inside the contiguous run, which begins at the chapter's audio
+   * start. `contiguousReadyChunks` accumulates from that chunk, so feeding it
+   * job seconds would walk past the end of the run.
+   */
+  const progressSeconds = Math.max(
     0,
-    state.currentTimeSeconds +
-      state.anchorOffsetSeconds -
-      state.chapterStartSeconds,
+    jobSeconds - state.chapterAudioStartSeconds,
   );
 
   const progress = useMemo(
     () =>
-      deriveActiveChunkProgress(model.contiguousReadyChunks, chapterSeconds),
-    [chapterSeconds, model.contiguousReadyChunks],
+      deriveActiveChunkProgress(model.contiguousReadyChunks, progressSeconds),
+    [progressSeconds, model.contiguousReadyChunks],
   );
 
   const signature = chunkStateSignature(
@@ -154,6 +161,18 @@ export function useNowPlaying(): NowPlaying {
     [state.chunks],
   );
 
+  const playheadSeconds = state.pendingSeekJobSeconds ?? jobSeconds;
+  // End of the audio reachable in *job* time: the chapter's stream contribution
+  // begins at its audio start, and the element's buffered end is relative to the
+  // whole stream.
+  const renderedSeconds = Math.max(
+    0,
+    Math.min(
+      state.durationSeconds,
+      state.anchorOffsetSeconds + state.renderedDurationSeconds,
+    ),
+  );
+
   return {
     jobId: state.jobId,
     title: state.title,
@@ -161,31 +180,15 @@ export function useNowPlaying(): NowPlaying {
     nextJobId: state.nextJobId,
     chunks: state.chunks,
     slots,
-    playheadSeconds:
-      state.pendingSeekJobSeconds ??
-      state.currentTimeSeconds + state.anchorOffsetSeconds,
-    // Clamp the timeline's playable range to *this chapter*. The stream can
-    // hold several chapters, and a range that spans them all while the strip
-    // draws one chapter leaves the playhead in a blank part of the strip.
-    renderedSeconds: Math.min(
-      state.chapterEndSeconds,
-      state.anchorOffsetSeconds + state.renderedDurationSeconds,
-    ),
+    playheadSeconds,
+    renderedSeconds,
     streamRenderedSeconds: state.renderedDurationSeconds,
     durationSeconds: state.durationSeconds,
-    chapterStartSeconds: state.chapterStartSeconds,
-    chapterEndSeconds: state.chapterEndSeconds,
-    timelineSeconds:
-      state.pendingSeekJobSeconds === null
-        ? chapterSeconds
-        : Math.max(0, state.pendingSeekJobSeconds - state.chapterStartSeconds),
-    timelineRenderedSeconds: Math.max(
-      0,
-      Math.min(
-        state.chapterEndSeconds,
-        state.anchorOffsetSeconds + state.renderedDurationSeconds,
-      ) - state.chapterStartSeconds,
-    ),
+    chapterAudioStartSeconds: state.chapterAudioStartSeconds,
+    // The bars lay their slots out in job coordinates, so the playhead is the
+    // job position — including a pending seek's target.
+    timelineSeconds: playheadSeconds,
+    timelineRenderedSeconds: renderedSeconds,
     isPlaying: state.isActuallyPlaying,
     playIntent: state.playIntent,
     isWaitingForData: state.isWaitingForData,

@@ -25,6 +25,7 @@ function chunk(index: number): Chunk {
 }
 
 function chapter(jobId: string, chunkCount: number): PlaylistChapter {
+  const chunks = Array.from({ length: chunkCount }, (_, index) => chunk(index));
   return {
     jobId,
     title: jobId,
@@ -35,7 +36,8 @@ function chapter(jobId: string, chunkCount: number): PlaylistChapter {
     previousJobId: null,
     audioStartSeconds: 0,
     streamStartSeconds: 0,
-    chunks: Array.from({ length: chunkCount }, (_, index) => chunk(index)),
+    chunks,
+    timelineChunks: chunks,
     durationSeconds: chunkCount * 4,
     jobDurationSeconds: chunkCount * 4,
   };
@@ -71,18 +73,21 @@ describe("useNowPlaying", () => {
     expect(result.current.playheadSeconds).toBeCloseTo(30, 5);
     expect(result.current.durationSeconds).toBe(40);
     expect(result.current.renderedSeconds).toBe(40);
-    expect(result.current.chapterEndSeconds).toBe(40);
   });
 
-  test("a resumed chapter keeps timeline coordinates relative to its own audio", () => {
-    // Resumed at 15:00: this stream only carries the last 40s of a 16:00 job.
+  test("a resumed chapter's timeline is anchored at the job start", () => {
+    // The stream carries only chunks 2..9 (job 8s..40s) of a 40s job; the bar
+    // must still span the whole job with the playhead where the listener is.
+    const allChunks = Array.from({ length: 10 }, (_, index) => chunk(index));
     usePlayerStore.getState().setPlaylist({
       chapters: [
         {
           ...chapter("job-1", 10),
-          audioStartSeconds: 900,
-          durationSeconds: 40,
-          jobDurationSeconds: 960,
+          audioStartSeconds: 8,
+          chunks: allChunks.slice(2),
+          timelineChunks: allChunks,
+          durationSeconds: 32,
+          jobDurationSeconds: 40,
         },
       ],
       source: {
@@ -93,19 +98,23 @@ describe("useNowPlaying", () => {
     });
     usePlayerStore.getState().syncOutputs({
       currentTimeSeconds: 25,
-      renderedDurationSeconds: 60,
+      renderedDurationSeconds: 32,
       isStreamPrimed: true,
     });
 
     const { result } = renderHook(() => useNowPlaying());
-    // The clock speaks job time: 15:25 of a 16:00 job.
-    expect(result.current.playheadSeconds).toBeCloseTo(925, 5);
-    expect(result.current.durationSeconds).toBe(960);
-    // The strip lays its slots out from the chapter's first chunk, so the same
-    // position is 25s into a 40s strip — not 925s into a 40s one (which drew
-    // nothing at all).
-    expect(result.current.timelineSeconds).toBeCloseTo(25, 5);
+    // 25s into the loaded tail, which starts at job second 8 → 0:33.
+    expect(result.current.playheadSeconds).toBeCloseTo(33, 5);
+    expect(result.current.chapterAudioStartSeconds).toBe(8);
+    expect(result.current.durationSeconds).toBe(40);
+    // The strip covers the whole job, so the playhead is 33s along it — not 25s
+    // into a 32s strip that starts at the resume point.
+    expect(result.current.timelineSeconds).toBeCloseTo(33, 5);
     expect(result.current.timelineRenderedSeconds).toBeCloseTo(40, 5);
+    expect(result.current.slots).toHaveLength(10);
+    expect(
+      result.current.slots.find((slot) => slot.state === "playing")?.chunkIndex,
+    ).toBe(8);
   });
 
   test("the spoken chunk is found with timeline seconds, not stream seconds", () => {
@@ -123,7 +132,7 @@ describe("useNowPlaying", () => {
     // which is what made the highlight go missing / trail a whole chapter.
     const spoken = deriveActiveChunkProgress(
       chapterChunks,
-      now.timelineSeconds,
+      now.timelineSeconds - now.chapterAudioStartSeconds,
     );
     expect(spoken.activeChunkIndex).toBe(2);
     expect(

@@ -4,7 +4,6 @@ import {
   chunkStartSeconds,
   deriveActiveChunks,
   deriveActiveVersionMap,
-  derivePlaybackModel,
   resumePositionSeconds,
 } from "../features/reader/reader-model";
 import { api } from "../lib/api";
@@ -51,27 +50,32 @@ export interface LoadJobOptions {
   preloaded?: ChapterPayload;
 }
 
+/** One active take per index, in index order — the job's own timeline. */
+function activeChunksOf(detail: JobDetail): Chunk[] {
+  return deriveActiveChunks(
+    detail.chunks,
+    deriveActiveVersionMap(detail.chunks, detail.active_chunk_version),
+  );
+}
+
 /**
- * The chunks a chapter contributes to the stream, from `fromSeconds` onward.
+ * The chunks a chapter contributes to the stream, from `fromSeconds` onward,
+ * plus the job's whole active timeline.
  *
- * This is the chapter's whole timeline (one active take per index), including
- * chunks that have no audio yet: the player appends only the ones with a
- * `segment_url`, and the timeline keeps showing the document as it really is —
- * rendered, missing, and after-a-gap.
+ * The two are deliberately separate: the stream contribution starts at the
+ * anchor (a resume must not pull a whole book into memory), while the timeline
+ * always starts at the job's first chunk so the bar shows the real position.
+ * `timelineChunks` also includes chunks that have no audio yet — the player
+ * appends only the ones with a `segment_url`, and the strip keeps showing the
+ * document as it really is: rendered, missing, and after-a-gap.
  */
 export function chapterChunks(
   detail: JobDetail,
   fromSeconds: number,
-): { chunks: Chunk[]; audioStartSeconds: number } {
-  const activeVersions = deriveActiveVersionMap(
-    detail.chunks,
-    detail.active_chunk_version,
-  );
-  const activeChunks = deriveActiveChunks(detail.chunks, activeVersions);
-  const { knownDurationSeconds } = derivePlaybackModel(
-    detail.chunks,
-    activeChunks,
-    activeVersions,
+): { chunks: Chunk[]; timelineChunks: Chunk[]; audioStartSeconds: number } {
+  const activeChunks = activeChunksOf(detail);
+  const knownDurationSeconds = activeChunks.reduce(
+    (total, chunk) => total + chunk.duration_seconds,
     0,
   );
   const startSeconds =
@@ -84,6 +88,7 @@ export function chapterChunks(
       : (activeChunks[0]?.index ?? 0);
   return {
     chunks: activeChunks.filter((chunk) => chunk.index >= anchorIndex),
+    timelineChunks: activeChunks,
     audioStartSeconds: chunkStartSeconds(activeChunks, anchorIndex),
   };
 }
@@ -94,7 +99,10 @@ export function buildChapter(
   { fromSeconds }: { fromSeconds: number },
 ): PlaylistChapter {
   const { detail } = payload;
-  const { chunks, audioStartSeconds } = chapterChunks(detail, fromSeconds);
+  const { chunks, timelineChunks, audioStartSeconds } = chapterChunks(
+    detail,
+    fromSeconds,
+  );
   return createChapter({
     job: {
       id: detail.id,
@@ -106,23 +114,24 @@ export function buildChapter(
       previousJobId: detail.previous_job_id ?? null,
     },
     chunks,
+    timelineChunks,
     audioStartSeconds,
     jobDurationSeconds: knownDurationOf(detail),
   });
 }
 
-/** The chapter's total length, from its chunks (anchor-independent). */
+/**
+ * The chapter's total length, from its active chunks (anchor-independent).
+ *
+ * Summed over the live take of each index: `detail.chunks` also carries
+ * superseded takes, so deriving this from the raw list counted a reprocessed
+ * chunk twice and inflated the clock.
+ */
 export function knownDurationOf(detail: JobDetail): number {
-  const activeVersions = deriveActiveVersionMap(
-    detail.chunks,
-    detail.active_chunk_version,
-  );
-  return derivePlaybackModel(
-    detail.chunks,
-    deriveActiveChunks(detail.chunks, activeVersions),
-    activeVersions,
+  return activeChunksOf(detail).reduce(
+    (total, chunk) => total + chunk.duration_seconds,
     0,
-  ).knownDurationSeconds;
+  );
 }
 
 /**

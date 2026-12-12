@@ -33,7 +33,21 @@ export interface PlaylistChapter {
   audioStartSeconds: number;
   /** Stream (element) seconds where this chapter begins. */
   streamStartSeconds: number;
-  /** The chapter's contributed chunks, in play order. */
+  /**
+   * Every active chunk of the job, from index 0 — the chapter's own timeline.
+   *
+   * This is what the reader draws and seeks against, so a chapter opened at a
+   * late position still shows the whole document with the playhead where the
+   * listener actually is, instead of a strip that starts at the resume point.
+   * Optional only so hand-built fixtures can omit it; `createChapter` always
+   * sets it and the store falls back to `chunks`.
+   */
+  timelineChunks?: Chunk[];
+  /**
+   * The chunks this chapter **contributes to the stream**, in play order, from
+   * `audioStartSeconds`. The pump appends only these (a resume must not load the
+   * whole book), and `durationSeconds` is their sum.
+   */
   chunks: Chunk[];
   /** Sum of the contributed durations: the chapter's length in the stream. */
   durationSeconds: number;
@@ -56,7 +70,10 @@ export function createChapter(input: {
     nextJobId: string | null;
     previousJobId: string | null;
   };
+  /** The stream contribution, from `audioStartSeconds`. */
   chunks: Chunk[];
+  /** The job's whole timeline. Defaults to the contribution (a fresh chapter). */
+  timelineChunks?: Chunk[];
   audioStartSeconds: number;
   jobDurationSeconds: number;
 }): PlaylistChapter {
@@ -71,6 +88,7 @@ export function createChapter(input: {
     audioStartSeconds: Math.max(0, input.audioStartSeconds),
     streamStartSeconds: 0,
     chunks: input.chunks,
+    timelineChunks: input.timelineChunks ?? input.chunks,
     durationSeconds: sumDurations(input.chunks),
     jobDurationSeconds: Math.max(
       input.jobDurationSeconds,

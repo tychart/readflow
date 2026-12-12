@@ -100,6 +100,51 @@ describe("loadJobIntoPlayer", () => {
     expect(state.manifest?.chunks).toHaveLength(2);
   });
 
+  test("keeps the whole timeline when the stream opens at a later chunk", async () => {
+    const chunks = Array.from({ length: 30 }, (_, index) => buildChunk(index));
+    detail = buildDetail({
+      chunks,
+      total_chunks_emitted: 30,
+      total_chunks_completed: 30,
+      buffered_seconds: 120,
+    });
+
+    await loadJobIntoPlayer("job-1", {
+      autoplay: false,
+      positionSeconds: 112,
+    });
+
+    const state = usePlayerStore.getState();
+    // The stream starts at chunk 28 (job second 112)...
+    expect(state.anchorIndex).toBe(28);
+    expect(state.anchorOffsetSeconds).toBe(112);
+    expect(state.chapterAudioStartSeconds).toBe(112);
+    expect(state.manifest?.chunks).toHaveLength(2);
+    // ...but the bar still spans the whole 120s job.
+    expect(state.chunks).toHaveLength(30);
+    expect(state.durationSeconds).toBe(120);
+  });
+
+  test("counts a reprocessed chunk once in the job duration", async () => {
+    detail = buildDetail({
+      chunks: [
+        buildChunk(0),
+        buildChunk(1, { version: 0 }),
+        buildChunk(1, { version: 1 }),
+        buildChunk(2),
+      ],
+      active_chunk_version: { 1: 1 },
+      total_chunks_emitted: 3,
+    });
+
+    await loadJobIntoPlayer("job-1", { autoplay: false, positionSeconds: 0 });
+
+    // Three chunks of 4s. Summing the raw record list (which keeps the
+    // superseded take) used to report 16s and inflate the clock.
+    expect(usePlayerStore.getState().durationSeconds).toBe(12);
+    expect(usePlayerStore.getState().chunks).toHaveLength(3);
+  });
+
   test("starts a finished job over instead of resuming at its end", async () => {
     detail = buildDetail({
       progress: {
