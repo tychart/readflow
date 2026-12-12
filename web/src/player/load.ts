@@ -107,6 +107,7 @@ export function buildChapter(
     },
     chunks,
     audioStartSeconds,
+    jobDurationSeconds: knownDurationOf(detail),
   });
 }
 

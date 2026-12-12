@@ -37,6 +37,7 @@ function chapter(jobId: string, chunkCount: number): PlaylistChapter {
     streamStartSeconds: 0,
     chunks: Array.from({ length: chunkCount }, (_, index) => chunk(index)),
     durationSeconds: chunkCount * 4,
+    jobDurationSeconds: chunkCount * 4,
   };
 }
 
@@ -71,6 +72,40 @@ describe("useNowPlaying", () => {
     expect(result.current.durationSeconds).toBe(40);
     expect(result.current.renderedSeconds).toBe(40);
     expect(result.current.chapterEndSeconds).toBe(40);
+  });
+
+  test("a resumed chapter keeps timeline coordinates relative to its own audio", () => {
+    // Resumed at 15:00: this stream only carries the last 40s of a 16:00 job.
+    usePlayerStore.getState().setPlaylist({
+      chapters: [
+        {
+          ...chapter("job-1", 10),
+          audioStartSeconds: 900,
+          durationSeconds: 40,
+          jobDurationSeconds: 960,
+        },
+      ],
+      source: {
+        initSegmentUrl: "/init.mp4",
+        mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+        audioEpoch: 0,
+      },
+    });
+    usePlayerStore.getState().syncOutputs({
+      currentTimeSeconds: 25,
+      renderedDurationSeconds: 60,
+      isStreamPrimed: true,
+    });
+
+    const { result } = renderHook(() => useNowPlaying());
+    // The clock speaks job time: 15:25 of a 16:00 job.
+    expect(result.current.playheadSeconds).toBeCloseTo(925, 5);
+    expect(result.current.durationSeconds).toBe(960);
+    // The strip lays its slots out from the chapter's first chunk, so the same
+    // position is 25s into a 40s strip — not 925s into a 40s one (which drew
+    // nothing at all).
+    expect(result.current.timelineSeconds).toBeCloseTo(25, 5);
+    expect(result.current.timelineRenderedSeconds).toBeCloseTo(40, 5);
   });
 
   test("re-anchors the range when the chapter cursor moves", () => {

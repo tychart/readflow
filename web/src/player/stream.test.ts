@@ -58,6 +58,7 @@ function chapter(
     streamStartSeconds: 0,
     chunks: [chunk(0)],
     durationSeconds: 4,
+    jobDurationSeconds: 4,
     ...overrides,
   };
 }
@@ -151,6 +152,7 @@ describe("ensureStreamAhead", () => {
       nextJobId: "job-2",
       chunks: [chunk(0), chunk(1), chunk(2)],
       durationSeconds: 12,
+      jobDurationSeconds: 12,
     });
 
     await ensureStreamAhead();
@@ -179,6 +181,7 @@ describe("ensureStreamAhead", () => {
       nextJobId: "job-2",
       chunks: [chunk(0)],
       durationSeconds: 4,
+      jobDurationSeconds: 4,
     });
     getManifest.mockResolvedValue({
       mime_type: "x",

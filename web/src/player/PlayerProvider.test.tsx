@@ -26,6 +26,7 @@ function OpenJob() {
           streamStartSeconds: 0,
           chunks: [],
           durationSeconds: 0,
+          jobDurationSeconds: 0,
         },
       ],
       source: {

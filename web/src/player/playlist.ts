@@ -37,6 +37,12 @@ export interface PlaylistChapter {
   chunks: Chunk[];
   /** Sum of the contributed durations: the chapter's length in the stream. */
   durationSeconds: number;
+  /**
+   * The chapter's **full** job length. `durationSeconds` is only the part this
+   * stream carries (a resume starts mid-chapter), so clocks and the media
+   * session must use this one or they read "15:25 / 1:45".
+   */
+  jobDurationSeconds: number;
 }
 
 /** A chapter's entry, before it is chained into a playlist. */
@@ -52,6 +58,7 @@ export function createChapter(input: {
   };
   chunks: Chunk[];
   audioStartSeconds: number;
+  jobDurationSeconds: number;
 }): PlaylistChapter {
   return {
     jobId: input.job.id,
@@ -65,6 +72,10 @@ export function createChapter(input: {
     streamStartSeconds: 0,
     chunks: input.chunks,
     durationSeconds: sumDurations(input.chunks),
+    jobDurationSeconds: Math.max(
+      input.jobDurationSeconds,
+      input.audioStartSeconds + sumDurations(input.chunks),
+    ),
   };
 }
 

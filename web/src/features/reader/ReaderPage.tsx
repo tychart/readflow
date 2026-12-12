@@ -254,8 +254,12 @@ export function ReaderPage() {
     [knownChunks, activeChunks, activeVersions, playbackAnchorIndex],
   );
 
-  const { contiguousReadyChunks, expectedNextChunkIndex, downloadableChunks } =
-    playbackModel;
+  const {
+    contiguousReadyChunks,
+    expectedNextChunkIndex,
+    downloadableChunks,
+    knownDurationSeconds,
+  } = playbackModel;
 
   // A job whose model isn't the resident one is waiting behind another model's
   // queue (a model swap is a full GPU reload). Show that proactively instead
@@ -319,11 +323,15 @@ export function ReaderPage() {
           (chunk) => chunk.index >= playbackAnchorIndex,
         ),
         audioStartSeconds: chunkStartSeconds(activeChunks, playbackAnchorIndex),
+        // The chapter's full job length, for the clock (a resume starts
+        // mid-chapter, so the contributed audio alone is not the total).
+        jobDurationSeconds: knownDurationSeconds,
       }),
     );
   }, [
     activeChunks,
     isJobTerminal,
+    knownDurationSeconds,
     isPlaybackJob,
     job,
     jobId,
@@ -906,9 +914,14 @@ export function ReaderPage() {
     if (now.playIntent || now.isPlaying) pausePlaybackIntent();
     else resumePlayback();
   }, [now.isPlaying, now.playIntent]);
+  // The timeline surfaces work in the *chapter's* own timeline (their slots are
+  // laid out from its first chunk); the transport speaks job seconds, so the
+  // chapter's start converts between them.
   const handleBarSeek = useCallback(
-    (_chunkIndex: number, seekSeconds: number) => {
-      seekToJobSeconds(seekSeconds);
+    (_chunkIndex: number, chapterSeconds: number) => {
+      seekToJobSeconds(
+        chapterSeconds + usePlayerStore.getState().chapterStartSeconds,
+      );
     },
     [],
   );
@@ -1326,6 +1339,8 @@ export function ReaderPage() {
               canDownload={isPlaybackJob && canDownloadRenderedAudio}
               displayDurationSeconds={now.durationSeconds}
               displayRenderedDurationSeconds={now.renderedSeconds}
+              timelinePlayheadSeconds={now.timelineSeconds}
+              timelineRenderedDurationSeconds={now.timelineRenderedSeconds}
               displayTimeSeconds={now.playheadSeconds}
               isAutoplayBlocked={now.isAutoplayBlocked}
               isDownloadComplete={isDownloadComplete}
@@ -1386,11 +1401,11 @@ export function ReaderPage() {
               <div className="mt-2">
                 <ChunkConveyor
                   isPlaying={now.isPlaying}
-                  maxSeekSeconds={now.renderedSeconds}
+                  maxSeekSeconds={now.timelineRenderedSeconds}
                   motion={motion}
                   onSeek={handleBarSeek}
                   playbackRate={now.playbackRate}
-                  playheadSeconds={now.playheadSeconds}
+                  playheadSeconds={now.timelineSeconds}
                   slots={now.slots}
                   waveforms={waveforms}
                   windowSizeSetting={settings.conveyorWindowSize}
@@ -1627,7 +1642,7 @@ export function ReaderPage() {
             isLoadingAudio={now.isLoadingAudio}
             isPlaying={now.isPlaying}
             isWaitingForData={now.isWaitingForData}
-            maxSeekSeconds={now.renderedSeconds}
+            maxSeekSeconds={now.timelineRenderedSeconds}
             motion={motion}
             onPause={handlePause}
             onPlay={handlePlay}
@@ -1635,7 +1650,7 @@ export function ReaderPage() {
             onSkip={handleSkip}
             playbackRate={now.playbackRate}
             playIntent={now.playIntent}
-            playheadSeconds={now.playheadSeconds}
+            playheadSeconds={now.timelineSeconds}
             slots={now.slots}
             title={now.jobId !== jobId ? now.title : null}
             waveforms={waveforms}

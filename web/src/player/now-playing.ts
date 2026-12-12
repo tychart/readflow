@@ -34,8 +34,17 @@ export interface NowPlaying {
   renderedSeconds: number;
   /** The same value in stream coordinates (resets at the anchor). */
   streamRenderedSeconds: number;
-  /** Total known duration of the chapter. */
+  /**
+   * The timeline surfaces (overview + conveyor) lay their slots out from the
+   * *chapter's* first chunk, so they need chapter-relative times; the clock and
+   * the media session keep job-timeline seconds.
+   */
+  timelineSeconds: number;
+  timelineRenderedSeconds: number;
+  /** The chapter's full job length (the clock's total). */
   durationSeconds: number;
+  /** First job-timeline second this chapter contributes. */
+  chapterStartSeconds: number;
   /** End of the current chapter in its own timeline. */
   chapterEndSeconds: number;
   isPlaying: boolean;
@@ -81,6 +90,7 @@ export function useNowPlaying(): NowPlaying {
       renderedDurationSeconds: s.renderedDurationSeconds,
       pendingSeekJobSeconds: s.pendingSeekJobSeconds,
       durationSeconds: s.durationSeconds,
+      chapterStartSeconds: s.chapterStartSeconds,
       chapterEndSeconds: s.chapterEndSeconds,
       isActuallyPlaying: s.isActuallyPlaying,
       playIntent: s.playIntent,
@@ -152,7 +162,21 @@ export function useNowPlaying(): NowPlaying {
     ),
     streamRenderedSeconds: state.renderedDurationSeconds,
     durationSeconds: state.durationSeconds,
+    chapterStartSeconds: state.chapterStartSeconds,
     chapterEndSeconds: state.chapterEndSeconds,
+    timelineSeconds: Math.max(
+      0,
+      (state.pendingSeekJobSeconds ??
+        state.currentTimeSeconds + state.anchorOffsetSeconds) -
+        state.chapterStartSeconds,
+    ),
+    timelineRenderedSeconds: Math.max(
+      0,
+      Math.min(
+        state.chapterEndSeconds,
+        state.anchorOffsetSeconds + state.renderedDurationSeconds,
+      ) - state.chapterStartSeconds,
+    ),
     isPlaying: state.isActuallyPlaying,
     playIntent: state.playIntent,
     isWaitingForData: state.isWaitingForData,

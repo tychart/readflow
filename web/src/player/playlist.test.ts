@@ -47,6 +47,7 @@ function chapter(
     streamStartSeconds: 0,
     chunks: Array.from({ length: chunkCount }, (_, index) => chunk(index)),
     durationSeconds: chunkCount * 4,
+    jobDurationSeconds: chunkCount * 4,
     ...overrides,
   };
 }

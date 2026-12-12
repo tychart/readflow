@@ -46,6 +46,7 @@ function chapter(
     streamStartSeconds: 0,
     chunks: [chunk(0), chunk(1), chunk(2)],
     durationSeconds: 12,
+    jobDurationSeconds: 12,
     ...overrides,
   };
 }

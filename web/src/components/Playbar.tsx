@@ -41,6 +41,12 @@ export interface PlaybarProps {
    * stream-normalized). Drives the timeline's playhead maximum.
    */
   displayRenderedDurationSeconds: number;
+  /**
+   * The waveform's own coordinates. Its slots start at the chapter's first
+   * chunk, so these are chapter-relative even though the clock shows job time.
+   */
+  timelinePlayheadSeconds?: number;
+  timelineRenderedDurationSeconds?: number;
   /** True when audio is actually playing (not paused/blocked). */
   isPlaying: boolean;
   /** True when the user has requested playback (even if not started yet). */
@@ -137,6 +143,8 @@ export function Playbar({
   displayTimeSeconds,
   displayDurationSeconds,
   displayRenderedDurationSeconds,
+  timelinePlayheadSeconds,
+  timelineRenderedDurationSeconds,
   isPlaying,
   playIntent,
   isAutoplayBlocked,
@@ -304,10 +312,12 @@ export function Playbar({
         {/* Waveform Timeline */}
         <div className="min-w-0 flex-1">
           <WaveformTimeline
-            playheadSeconds={displayTimeSeconds}
+            playheadSeconds={timelinePlayheadSeconds ?? displayTimeSeconds}
             onClickChunk={handleTimelineClick}
             onSeek={handleTimelineSeek}
-            renderedDurationSeconds={displayRenderedDurationSeconds}
+            renderedDurationSeconds={
+              timelineRenderedDurationSeconds ?? displayRenderedDurationSeconds
+            }
             slots={slots}
             waveforms={waveforms}
           />

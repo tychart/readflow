@@ -221,8 +221,10 @@ interface PlayerStore extends PlayerOutputs {
   manifest: JobManifest | null;
   /** The current chapter's chunks (timeline, waveforms). */
   chunks: Chunk[];
-  /** Current chapter length, for the clocks. */
+  /** Total length of the current chapter's *job* (a resume starts mid-chapter). */
   durationSeconds: number;
+  /** First job-timeline second this chapter contributes (the resume point). */
+  chapterStartSeconds: number;
   /**
    * End of the current chapter in its own timeline (`audioStart + duration`).
    * The stream may hold several chapters, so the timeline surfaces must clamp
@@ -285,7 +287,8 @@ function describeChapter(
         }
       : null,
     chunks: chapter?.chunks ?? [],
-    durationSeconds: chapter?.durationSeconds ?? 0,
+    durationSeconds: chapter?.jobDurationSeconds ?? 0,
+    chapterStartSeconds: chapter?.audioStartSeconds ?? 0,
     chapterEndSeconds: chapter
       ? chapter.audioStartSeconds + chapter.durationSeconds
       : 0,
@@ -315,6 +318,7 @@ const EMPTY_PLAYLIST = {
   manifest: null,
   chunks: [] as Chunk[],
   durationSeconds: 0,
+  chapterStartSeconds: 0,
   chapterEndSeconds: 0,
   anchorOffsetSeconds: 0,
   anchorIndex: 0,
