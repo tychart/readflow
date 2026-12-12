@@ -1748,23 +1748,26 @@ test("jumping and skipping stay inside one continuous stream", async () => {
 
   const audio = readerAudio(container);
 
-  // A chunk jump inside the chapter is a seek on the same stream, not a reopen.
+  // A chunk jump inside the stream is a seek, not a reopen.
   await user.click(screen.getByTestId("chunk-3-jump"));
   await waitFor(() => expect(audio.currentTime).toBeCloseTo(12, 5));
   expect(stream.mediaSourceCount).toBe(openedStreams);
 
-  // Skips move within that stream; neither crosses the chapter nor rebuilds.
+  // A skip within the loaded audio stays on the same stream.
   act(() => {
     audio.currentTime = 12;
     audio.dispatchEvent(new Event("timeupdate"));
   });
   await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
   await waitFor(() => expect(audio.currentTime).toBeCloseTo(2, 5));
-
-  await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
-  await waitFor(() => expect(audio.currentTime).toBeCloseTo(0, 5));
-
   expect(stream.mediaSourceCount).toBe(openedStreams);
+
+  // One more would fall before the audio this stream holds, so it reopens: the
+  // button lands where asked instead of clamping to the stream's start.
+  await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+  await waitFor(() =>
+    expect(stream.mediaSourceCount).toBeGreaterThan(openedStreams),
+  );
 });
 
 describe("chunk versioning & reprocessing", () => {

@@ -916,9 +916,11 @@ export function ReaderPage() {
   /**
    * Jump to a chunk from the document's text.
    *
-   * For the open chapter this is a plain seek (it must not start playback).
-   * For any other document it loads that chapter *paused* at the chunk: only
-   * Play starts audio, so jumping in the text never makes sound.
+   * For the open chapter this is a plain seek. For a chapter the player does
+   * not have open it switches to it at that chunk — **keeping the current
+   * play/pause state**, so a jump never starts audio that was silent, and never
+   * silently pauses a book that was playing. The jump always lands on the chunk
+   * that was clicked.
    */
   const handleSeekToChunk = useCallback(
     async (_chunkIndex: number, seekSeconds: number) => {
@@ -927,8 +929,9 @@ export function ReaderPage() {
         seekToJobSeconds(seekSeconds);
         return;
       }
+      const wasPlaying = usePlayerStore.getState().playIntent;
       await startThisChapterForDocument({
-        autoplay: false,
+        autoplay: wasPlaying,
         positionSeconds: seekSeconds,
       });
     },
@@ -955,6 +958,10 @@ export function ReaderPage() {
   usePlaybackShortcuts({
     togglePlay: handleTogglePlay,
     skipBy: handleSkip,
+    skipSteps: {
+      backSeconds: settings.skipBackSeconds,
+      forwardSeconds: settings.skipForwardSeconds,
+    },
     previousJob: previousJobId ? () => openJobById(previousJobId) : undefined,
     nextJob: nextJobId ? () => openJobById(nextJobId) : undefined,
   });

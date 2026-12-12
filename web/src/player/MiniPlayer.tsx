@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 
+import { useReaderSettings } from "../hooks/useReaderSettings";
 import { formatClock } from "../lib/format";
 import { useNowPlaying } from "./now-playing";
 import {
@@ -7,8 +8,6 @@ import {
   resumePlayback,
   skipPlaybackBy,
 } from "./transport";
-
-const SKIP_STEP_SECONDS = 10;
 
 /**
  * The now-playing bar for every route that is not the reader.
@@ -20,6 +19,7 @@ const SKIP_STEP_SECONDS = 10;
  */
 export function MiniPlayer() {
   const now = useNowPlaying();
+  const { skipBackSeconds, skipForwardSeconds } = useReaderSettings();
 
   if (!now.jobId) return null;
 
@@ -66,12 +66,12 @@ export function MiniPlayer() {
         </button>
 
         <button
-          aria-label="Back 10 seconds"
+          aria-label={`Back ${skipBackSeconds} seconds`}
           className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)] sm:flex"
-          onClick={() => skipPlaybackBy(-SKIP_STEP_SECONDS)}
+          onClick={() => skipPlaybackBy(-skipBackSeconds)}
           type="button"
         >
-          −10
+          −{skipBackSeconds}
         </button>
 
         <Link
@@ -109,12 +109,12 @@ export function MiniPlayer() {
         </Link>
 
         <button
-          aria-label="Forward 10 seconds"
+          aria-label={`Forward ${skipForwardSeconds} seconds`}
           className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)] sm:flex"
-          onClick={() => skipPlaybackBy(SKIP_STEP_SECONDS)}
+          onClick={() => skipPlaybackBy(skipForwardSeconds)}
           type="button"
         >
-          +10
+          +{skipForwardSeconds}
         </button>
       </div>
     </aside>

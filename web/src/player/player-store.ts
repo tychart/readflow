@@ -331,7 +331,10 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
         manifest: buildStreamManifest(chained, source),
         chapters: chained,
         streamSource: source,
-        streamRestartKey: 0,
+        // Every replacement is a new stream origin, even when the playlist
+        // happens to be identical (reopening a chapter at an earlier position),
+        // so the media hook must rebuild rather than keep the old buffer.
+        streamRestartKey: state.streamRestartKey + 1,
         pendingSeekStreamSeconds: null,
         pendingSeekJobSeconds: null,
         playIntent: playIntent ?? keepIntent,

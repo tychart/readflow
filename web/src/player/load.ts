@@ -35,6 +35,18 @@ export interface LoadJobOptions {
   autoplay: boolean;
   /** Chapter-timeline seconds to start from; defaults to the saved position. */
   positionSeconds?: number | null;
+  /**
+   * Start this many seconds before the chapter's end. Used for a skip backwards
+   * into a chapter that is not part of the loaded stream (the previous chapter),
+   * where only its tail is wanted.
+   */
+  positionFromEnd?: number;
+  /**
+   * Rebuild even when this chapter is already open. Needed when the requested
+   * position is *outside* the loaded stream (the stream starts where the
+   * listener resumed, so an earlier position cannot be reached by seeking).
+   */
+  restart?: boolean;
   /** Payload the caller already loaded (the reader page), so nothing refetches. */
   preloaded?: ChapterPayload;
 }
@@ -98,24 +110,32 @@ export function buildChapter(
   });
 }
 
-/** Where playback should start when a chapter is opened deliberately. */
-export function resumeSecondsFor(detail: JobDetail): number {
-  const isTerminal = isTerminalStatus(detail.status);
+/** The chapter's total length, from its chunks (anchor-independent). */
+export function knownDurationOf(detail: JobDetail): number {
   const activeVersions = deriveActiveVersionMap(
     detail.chunks,
     detail.active_chunk_version,
   );
-  const activeChunks = deriveActiveChunks(detail.chunks, activeVersions);
-  const { knownDurationSeconds } = derivePlaybackModel(
+  return derivePlaybackModel(
     detail.chunks,
-    activeChunks,
+    deriveActiveChunks(detail.chunks, activeVersions),
     activeVersions,
     0,
-  );
+  ).knownDurationSeconds;
+}
+
+/**
+ * Where playback should start when a chapter is opened deliberately.
+ *
+ * A chapter that is fully read starts over (the listener asked to hear it
+ * again); anything else resumes at the stored position. Heard marks are
+ * additive server-side, so replaying never un-reads the chapter.
+ */
+export function resumeSecondsFor(detail: JobDetail): number {
   return resumePositionSeconds(
     detail.progress?.position_seconds ?? 0,
-    knownDurationSeconds,
-    isTerminal,
+    knownDurationOf(detail),
+    isTerminalStatus(detail.status),
   );
 }
 
@@ -128,11 +148,17 @@ export function resumeSecondsFor(detail: JobDetail): number {
  */
 export async function loadJobIntoPlayer(
   jobId: string,
-  { autoplay, positionSeconds, preloaded }: LoadJobOptions,
+  {
+    autoplay,
+    positionSeconds,
+    positionFromEnd,
+    preloaded,
+    restart,
+  }: LoadJobOptions,
 ): Promise<boolean> {
   const epoch = beginPlayerLoad();
   const store = usePlayerStore.getState();
-  if (store.job?.id === jobId) {
+  if (!restart && store.job?.id === jobId) {
     if (autoplay) {
       store.setPlayIntent(true);
       void playerRequestGesture();
@@ -156,7 +182,11 @@ export async function loadJobIntoPlayer(
   // The player may have been closed (logout, reset) while this was in flight.
   if (!isPlayerLoadCurrent(epoch)) return false;
 
-  const startSeconds = positionSeconds ?? resumeSecondsFor(payload.detail);
+  const startSeconds =
+    positionSeconds ??
+    (positionFromEnd !== undefined
+      ? Math.max(0, knownDurationOf(payload.detail) - positionFromEnd)
+      : resumeSecondsFor(payload.detail));
   const chapter = buildChapter(
     { detail: payload.detail, manifest },
     { fromSeconds: startSeconds },

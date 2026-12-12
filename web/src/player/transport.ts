@@ -1,5 +1,5 @@
-import { chunkStartSeconds } from "../features/reader/reader-model";
 import { api } from "../lib/api";
+import { loadJobIntoPlayer } from "./load";
 import {
   playerIsSecondsBehindRetainedAudio,
   playerPause,
@@ -10,7 +10,7 @@ import {
   chapterAtStreamSeconds,
   chapterByJobId,
   jobSecondsForStreamSeconds,
-  streamSecondsForJobSeconds,
+  type PlaylistChapter,
 } from "./playlist";
 
 /**
@@ -52,29 +52,67 @@ export function pausePlaybackIntent(): void {
   }
 }
 
+function currentChapter(): PlaylistChapter | null {
+  const state = usePlayerStore.getState();
+  return (
+    chapterByJobId(state.chapters, state.job?.id ?? null) ??
+    state.chapters[0] ??
+    null
+  );
+}
+
+/**
+ * Reopen the stream at a chapter position.
+ *
+ * Used whenever the requested audio is not part of the loaded stream — a jump
+ * before the resume point, or a skip into a chapter that was never appended.
+ * The stream is contiguous, so those can only be reached by starting over; that
+ * brief pause is the price of landing on the right chunk, and it only ever
+ * happens on an explicit user action.
+ */
+function reopenAt(
+  jobId: string,
+  options: { positionSeconds?: number | null; fromEndSeconds?: number },
+): void {
+  const { playIntent } = usePlayerStore.getState();
+  void loadJobIntoPlayer(jobId, {
+    autoplay: playIntent,
+    positionSeconds: options.positionSeconds,
+    positionFromEnd: options.fromEndSeconds,
+    // The requested position is outside the loaded stream by definition here.
+    restart: true,
+  });
+}
+
 /**
  * Seek inside the open chapter by job-timeline seconds.
  *
  * The stream is one continuous timeline across chapters, so this maps the
- * chapter position onto stream seconds, moves the chapter cursor if the target
- * lands in another appended chapter, and only reopens the stream when the
- * audio has been evicted (a user action, never a chapter boundary).
+ * chapter position onto stream seconds and moves the cursor if the target lands
+ * in another loaded chapter. A target **before the stream's origin** (the
+ * listener resumed part-way, so the stream starts at that chunk) reopens instead
+ * of clamping: clamping is what made a jump to an earlier chunk land on the
+ * start of the loaded audio.
  */
 export function seekToJobSeconds(jobSeconds: number): void {
   const state = usePlayerStore.getState();
   const current = currentChapter();
   if (!current) return;
 
-  // A chapter's timeline is its own: clamp into the audio this chapter
-  // contributes to the stream.
-  const target = Math.max(
-    current.audioStartSeconds,
-    Math.min(jobSeconds, current.audioStartSeconds + current.durationSeconds),
+  const target = Math.min(
+    Math.max(0, jobSeconds),
+    current.audioStartSeconds + current.durationSeconds,
   );
-  const streamSeconds = streamSecondsForJobSeconds(current, target);
+  // Signed: negative means "before the audio this stream holds".
+  const streamSeconds =
+    current.streamStartSeconds + (target - current.audioStartSeconds);
+  if (streamSeconds < 0) {
+    reopenAt(current.jobId, { positionSeconds: target });
+    return;
+  }
+
   const chapter =
     chapterAtStreamSeconds(state.chapters, streamSeconds) ?? current;
-
   if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
   state.requestSeek(
     jobSecondsForStreamSeconds(chapter, streamSeconds),
@@ -87,45 +125,71 @@ export function seekToJobSeconds(jobSeconds: number): void {
   activateIfPlaying();
 }
 
-/** Seek to a chunk's start inside the open chapter. */
-export function seekToChunk(chunkIndex: number): void {
-  const { chunks } = usePlayerStore.getState();
-  seekToJobSeconds(chunkStartSeconds(chunks, chunkIndex));
-}
-
-function currentChapter() {
-  const state = usePlayerStore.getState();
-  return (
-    chapterByJobId(state.chapters, state.job?.id ?? null) ?? state.chapters[0]
-  );
-}
-
 /**
  * Relative seek for the ±10s buttons, the arrow keys, J/L, the mini-player and
  * the lock screen.
  *
- * Clamped to the chapter the listener is in: jumping into the next chapter is
- * what continuous playback (or the next-chapter control) is for, and a skip
- * that silently crosses a boundary is exactly the kind of surprise this whole
- * stream model exists to remove.
+ * Crosses chapter boundaries in both directions, like an audiobook player:
+ * forward continues into the next chapter, backward reaches into the previous
+ * one. A neighbour that is not part of the loaded stream is opened at the right
+ * offset, because the stream can only grow forwards.
  */
 export function skipPlaybackBy(deltaSeconds: number): void {
   const state = usePlayerStore.getState();
   const current = currentChapter();
   if (!current) return;
 
-  const targetStream = Math.max(
-    current.streamStartSeconds,
-    Math.min(
-      state.currentTimeSeconds + deltaSeconds,
-      current.streamStartSeconds + current.durationSeconds,
-    ),
-  );
-  // Deliberately stays in *this* chapter, including at its very end, so a skip
-  // never moves the chapter cursor (the next chapter starts there, but that is
-  // continuous playback's job, not a button's).
+  const targetStream = state.currentTimeSeconds + deltaSeconds;
+  const first = state.chapters[0];
+  const last = state.chapters.at(-1);
+  const playlistStart = first?.streamStartSeconds ?? 0;
+  const playlistEnd = last
+    ? last.streamStartSeconds + last.durationSeconds
+    : playlistStart;
+
+  if (targetStream < playlistStart) {
+    // Before the audio this stream holds. That is either an earlier part of the
+    // origin chapter (the listener resumed part-way) or the tail of the chapter
+    // before it.
+    const originJobSeconds =
+      (first?.audioStartSeconds ?? 0) + (targetStream - playlistStart);
+    if (first && originJobSeconds >= 0) {
+      reopenAt(first.jobId, { positionSeconds: originJobSeconds });
+      return;
+    }
+    const previousId = first?.previousJobId ?? null;
+    if (previousId && first) {
+      reopenAt(previousId, {
+        fromEndSeconds: Math.max(1, -originJobSeconds),
+      });
+      return;
+    }
+    if (first) reopenAt(first.jobId, { positionSeconds: 0 });
+    return;
+  }
+
+  if (targetStream > playlistEnd) {
+    const nextId = current.nextJobId;
+    if (nextId) {
+      reopenAt(nextId, { positionSeconds: 0 });
+      return;
+    }
+    const endSeconds = Math.max(0, playlistEnd - 0.05);
+    const chapter =
+      chapterAtStreamSeconds(state.chapters, endSeconds) ?? current;
+    if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
+    state.requestSeek(
+      jobSecondsForStreamSeconds(chapter, endSeconds),
+      endSeconds,
+    );
+    return;
+  }
+
+  const chapter = chapterAtStreamSeconds(state.chapters, targetStream);
+  if (!chapter) return;
+  if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
   state.requestSeek(
-    jobSecondsForStreamSeconds(current, targetStream),
+    jobSecondsForStreamSeconds(chapter, targetStream),
     targetStream,
   );
   if (playerIsSecondsBehindRetainedAudio(targetStream)) state.restartStream();

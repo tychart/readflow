@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   COARSE_SKIP_SECONDS,
+  DEFAULT_SKIP_STEPS,
   FINE_SKIP_SECONDS,
-  PLAYBACK_SHORTCUT_GUIDE,
+  playbackShortcutGuide,
   resolvePlaybackShortcut,
-  SKIP_STEP_SECONDS,
   shouldIgnorePlaybackShortcut,
   usePlaybackShortcuts,
 } from "./usePlaybackShortcuts";
@@ -41,11 +41,11 @@ describe("resolvePlaybackShortcut", () => {
   test("horizontal arrows skip by the visible 10s step", () => {
     expect(resolvePlaybackShortcut(keyEvent("ArrowLeft"))).toEqual({
       kind: "skip",
-      deltaSeconds: -SKIP_STEP_SECONDS,
+      deltaSeconds: -DEFAULT_SKIP_STEPS.backSeconds,
     });
     expect(resolvePlaybackShortcut(keyEvent("ArrowRight"))).toEqual({
       kind: "skip",
-      deltaSeconds: SKIP_STEP_SECONDS,
+      deltaSeconds: DEFAULT_SKIP_STEPS.forwardSeconds,
     });
   });
 
@@ -78,11 +78,11 @@ describe("resolvePlaybackShortcut", () => {
   test("J and L mirror the 10s skip", () => {
     expect(resolvePlaybackShortcut(keyEvent("j"))).toEqual({
       kind: "skip",
-      deltaSeconds: -SKIP_STEP_SECONDS,
+      deltaSeconds: -DEFAULT_SKIP_STEPS.backSeconds,
     });
     expect(resolvePlaybackShortcut(keyEvent("L"))).toEqual({
       kind: "skip",
-      deltaSeconds: SKIP_STEP_SECONDS,
+      deltaSeconds: DEFAULT_SKIP_STEPS.forwardSeconds,
     });
   });
 
@@ -100,8 +100,12 @@ describe("resolvePlaybackShortcut", () => {
     expect(resolvePlaybackShortcut(keyEvent("Enter"))).toBeNull();
   });
 
-  test("documents the same numbers the guide advertises", () => {
-    expect(PLAYBACK_SHORTCUT_GUIDE.map((entry) => entry.keys)).toEqual([
+  test("documents the configured steps", () => {
+    const guide = playbackShortcutGuide({
+      backSeconds: 15,
+      forwardSeconds: 25,
+    });
+    expect(guide.map((entry) => entry.keys)).toEqual([
       "Space or K",
       "← / →",
       "Shift + ← / →",
@@ -110,7 +114,9 @@ describe("resolvePlaybackShortcut", () => {
       "[ / ]",
     ]);
     expect(
-      PLAYBACK_SHORTCUT_GUIDE.some((entry) => entry.action.includes("10s")),
+      guide.some(
+        (entry) => entry.action.includes("15s") && entry.action.includes("25s"),
+      ),
     ).toBe(true);
   });
 });
@@ -187,7 +193,7 @@ describe("usePlaybackShortcuts", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
 
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    expect(onSkip).toHaveBeenCalledWith(SKIP_STEP_SECONDS);
+    expect(onSkip).toHaveBeenCalledWith(DEFAULT_SKIP_STEPS.forwardSeconds);
   });
 
   test("prevents the browser default for handled keys", () => {
@@ -212,7 +218,7 @@ describe("usePlaybackShortcuts", () => {
     expect(onToggle).not.toHaveBeenCalled();
 
     fireEvent.keyDown(window, { key: "ArrowRight", repeat: true });
-    expect(onSkip).toHaveBeenCalledWith(SKIP_STEP_SECONDS);
+    expect(onSkip).toHaveBeenCalledWith(DEFAULT_SKIP_STEPS.forwardSeconds);
   });
 
   test("detaches the window listener on unmount", () => {

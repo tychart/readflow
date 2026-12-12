@@ -7,7 +7,10 @@ import {
   usePlayerStore,
 } from "./player-store";
 import type { PlaylistChapter } from "./playlist";
-import { seekToChunk, seekToJobSeconds, skipPlaybackBy } from "./transport";
+import { seekToJobSeconds, skipPlaybackBy } from "./transport";
+
+const loadJobIntoPlayer = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("./load", () => ({ loadJobIntoPlayer }));
 
 function chunk(index: number): Chunk {
   return {
@@ -92,6 +95,8 @@ beforeEach(() => {
 afterEach(() => {
   registerPlayerControls(null);
   resetPlayerStore();
+  loadJobIntoPlayer.mockReset();
+  loadJobIntoPlayer.mockResolvedValue(true);
   vi.restoreAllMocks();
 });
 
@@ -134,12 +139,6 @@ describe("seekToJobSeconds", () => {
 
     expect(usePlayerStore.getState().streamRestartKey).toBe(before + 1);
   });
-
-  test("seeks to a chunk's start", () => {
-    openStream();
-    seekToChunk(2);
-    expect(usePlayerStore.getState().pendingSeekJobSeconds).toBe(8);
-  });
 });
 
 describe("skipPlaybackBy", () => {
@@ -149,7 +148,7 @@ describe("skipPlaybackBy", () => {
     expect(usePlayerStore.getState().pendingSeekJobSeconds).toBe(7);
   });
 
-  test("clamps at the end of the chapter instead of jumping into the next one", () => {
+  test("crosses into the next chapter when it is part of the stream", () => {
     openStream({
       chapters: [chapter("job-1"), chapter("job-2")],
       currentTimeSeconds: 10,
@@ -158,14 +157,70 @@ describe("skipPlaybackBy", () => {
     skipPlaybackBy(10);
 
     const state = usePlayerStore.getState();
-    expect(state.pendingSeekJobSeconds).toBe(12);
-    // Still chapter one: a skip never silently crosses a chapter boundary.
-    expect(state.job?.id).toBe("job-1");
+    // 20s is 8s into chapter two (chapter one is 12s long).
+    expect(state.pendingSeekStreamSeconds).toBe(20);
+    expect(state.job?.id).toBe("job-2");
+    expect(state.pendingSeekJobSeconds).toBe(8);
   });
 
-  test("clamps at the start of the chapter", () => {
+  test("opens the next chapter when it is not loaded yet", () => {
+    openStream({
+      chapters: [chapter("job-1", { nextJobId: "job-2" })],
+      currentTimeSeconds: 10,
+    });
+
+    skipPlaybackBy(10);
+
+    expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", {
+      autoplay: false,
+      positionSeconds: 0,
+      positionFromEnd: undefined,
+      restart: true,
+    });
+  });
+
+  test("reaches back into the previous chapter's tail", () => {
+    openStream({
+      chapters: [chapter("job-1", { previousJobId: "job-0" })],
+      currentTimeSeconds: 2,
+    });
+
+    skipPlaybackBy(-10);
+
+    expect(loadJobIntoPlayer).toHaveBeenCalledWith(
+      "job-0",
+      expect.objectContaining({
+        autoplay: false,
+        positionFromEnd: 8,
+        restart: true,
+      }),
+    );
+  });
+
+  test("goes to the very start when there is nothing before the stream", () => {
     openStream({ currentTimeSeconds: 2 });
     skipPlaybackBy(-10);
-    expect(usePlayerStore.getState().pendingSeekJobSeconds).toBe(0);
+    expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-1", {
+      autoplay: false,
+      positionSeconds: 0,
+      positionFromEnd: undefined,
+      restart: true,
+    });
+  });
+
+  test("reopens when a jump is before the audio the stream holds", () => {
+    // The listener resumed at 40s: the stream begins there, so a jump to 8s
+    // cannot be a seek.
+    openStream({
+      chapters: [chapter("job-1", { audioStartSeconds: 40 })],
+      currentTimeSeconds: 0,
+    });
+    seekToJobSeconds(8);
+    expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-1", {
+      autoplay: false,
+      positionSeconds: 8,
+      positionFromEnd: undefined,
+      restart: true,
+    });
   });
 });

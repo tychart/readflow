@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { PlaybackSpeedControl } from "../features/reader/PlaybackSpeedControl";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { usePlaybackBuffer } from "../hooks/usePlaybackBuffer";
-import { PLAYBACK_SHORTCUT_GUIDE } from "../hooks/usePlaybackShortcuts";
+import { playbackShortcutGuide } from "../hooks/usePlaybackShortcuts";
 import { useSheetDismissGesture } from "../hooks/useSheetDismissGesture";
 import { buildId } from "../lib/build-info";
 import { sheetBackdropOpacity } from "../lib/sheet-gesture";
@@ -13,10 +13,12 @@ import {
   PLAYBACK_BUFFER_LIMITS,
   setPlaybackBuffer,
 } from "../state/playback-buffer";
-import type {
-  ConveyorWindowSize,
-  MotionMode,
-  ReaderSettings,
+import {
+  type ConveyorWindowSize,
+  type MotionMode,
+  type ReaderSettings,
+  SKIP_SECONDS_MAX,
+  SKIP_SECONDS_MIN,
 } from "../state/reader-settings";
 
 /* ── Types ────────────────────────────────────────────────── */
@@ -393,7 +395,10 @@ export function ReaderSettingsMenu({
           Keyboard shortcuts
         </p>
         <dl className="mt-1.5 space-y-1" data-testid="shortcut-guide">
-          {PLAYBACK_SHORTCUT_GUIDE.map((entry) => (
+          {playbackShortcutGuide({
+            backSeconds: settings.skipBackSeconds,
+            forwardSeconds: settings.skipForwardSeconds,
+          }).map((entry) => (
             <div
               className="flex items-baseline justify-between gap-3"
               key={entry.keys}
@@ -407,6 +412,28 @@ export function ReaderSettingsMenu({
             </div>
           ))}
         </dl>
+      </section>
+
+      <section className="space-y-2">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+          Skip steps
+        </p>
+        <NumberField
+          description="Seconds the back control moves (← / J)."
+          id={`${panelId}-skip-back`}
+          label="Back"
+          limits={{ min: SKIP_SECONDS_MIN, max: SKIP_SECONDS_MAX }}
+          onChange={(skipBackSeconds) => onChange({ skipBackSeconds })}
+          value={settings.skipBackSeconds}
+        />
+        <NumberField
+          description="Seconds the forward control moves (→ / L)."
+          id={`${panelId}-skip-forward`}
+          label="Forward"
+          limits={{ min: SKIP_SECONDS_MIN, max: SKIP_SECONDS_MAX }}
+          onChange={(skipForwardSeconds) => onChange({ skipForwardSeconds })}
+          value={settings.skipForwardSeconds}
+        />
       </section>
 
       <section className="space-y-2">

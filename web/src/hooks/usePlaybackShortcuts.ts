@@ -8,8 +8,6 @@ import { useEffect, useRef } from "react";
  * controls before the keys work.
  */
 
-/** Step used by the visible −10s / +10s buttons and their shortcuts. */
-export const SKIP_STEP_SECONDS = 10;
 /** Fine nudge behind Shift+Arrow. */
 export const FINE_SKIP_SECONDS = 5;
 /** Coarse jump on the vertical arrows. */
@@ -21,17 +19,36 @@ export type PlaybackShortcut =
   | { kind: "job"; direction: -1 | 1 };
 
 /** Rows for the shortcuts guide in the reader settings panel. */
-export const PLAYBACK_SHORTCUT_GUIDE: ReadonlyArray<{
-  keys: string;
-  action: string;
-}> = [
-  { keys: "Space or K", action: "Play or pause" },
-  { keys: "← / →", action: `Back or forward ${SKIP_STEP_SECONDS}s` },
-  { keys: "Shift + ← / →", action: `Back or forward ${FINE_SKIP_SECONDS}s` },
-  { keys: "↑ / ↓", action: `Forward or back ${COARSE_SKIP_SECONDS}s` },
-  { keys: "J / L", action: `Back or forward ${SKIP_STEP_SECONDS}s` },
-  { keys: "[ / ]", action: "Previous or next job in the folder" },
-];
+export function playbackShortcutGuide(
+  steps: SkipSteps,
+): ReadonlyArray<{ keys: string; action: string }> {
+  return [
+    { keys: "Space or K", action: "Play or pause" },
+    {
+      keys: "← / →",
+      action: `Back ${steps.backSeconds}s or forward ${steps.forwardSeconds}s`,
+    },
+    { keys: "Shift + ← / →", action: `Back or forward ${FINE_SKIP_SECONDS}s` },
+    { keys: "↑ / ↓", action: `Forward or back ${COARSE_SKIP_SECONDS}s` },
+    {
+      keys: "J / L",
+      action: `Back ${steps.backSeconds}s or forward ${steps.forwardSeconds}s`,
+    },
+    { keys: "[ / ]", action: "Previous or next job in the folder" },
+  ];
+}
+
+/** The skip steps a listener configured (forward/back independently). */
+export interface SkipSteps {
+  backSeconds: number;
+  forwardSeconds: number;
+}
+
+/** Fallback when a caller has no settings yet (tests, non-reader surfaces). */
+export const DEFAULT_SKIP_STEPS: SkipSteps = {
+  backSeconds: 10,
+  forwardSeconds: 10,
+};
 
 export interface PlaybackShortcutKeyEvent {
   key: string;
@@ -75,6 +92,7 @@ export function shouldIgnorePlaybackShortcut(
  */
 export function resolvePlaybackShortcut(
   event: PlaybackShortcutKeyEvent,
+  steps: SkipSteps = DEFAULT_SKIP_STEPS,
 ): PlaybackShortcut | null {
   if (event.ctrlKey || event.metaKey || event.altKey) return null;
 
@@ -87,12 +105,12 @@ export function resolvePlaybackShortcut(
     case "ArrowLeft":
       return {
         kind: "skip",
-        deltaSeconds: -(event.shiftKey ? FINE_SKIP_SECONDS : SKIP_STEP_SECONDS),
+        deltaSeconds: event.shiftKey ? -FINE_SKIP_SECONDS : -steps.backSeconds,
       };
     case "ArrowRight":
       return {
         kind: "skip",
-        deltaSeconds: event.shiftKey ? FINE_SKIP_SECONDS : SKIP_STEP_SECONDS,
+        deltaSeconds: event.shiftKey ? FINE_SKIP_SECONDS : steps.forwardSeconds,
       };
     case "ArrowUp":
       return { kind: "skip", deltaSeconds: COARSE_SKIP_SECONDS };
@@ -100,10 +118,10 @@ export function resolvePlaybackShortcut(
       return { kind: "skip", deltaSeconds: -COARSE_SKIP_SECONDS };
     case "j":
     case "J":
-      return { kind: "skip", deltaSeconds: -SKIP_STEP_SECONDS };
+      return { kind: "skip", deltaSeconds: -steps.backSeconds };
     case "l":
     case "L":
-      return { kind: "skip", deltaSeconds: SKIP_STEP_SECONDS };
+      return { kind: "skip", deltaSeconds: steps.forwardSeconds };
     case "[":
       return { kind: "job", direction: -1 };
     case "]":
@@ -116,6 +134,8 @@ export function resolvePlaybackShortcut(
 export interface PlaybackShortcutHandlers {
   togglePlay: () => void;
   skipBy: (deltaSeconds: number) => void;
+  /** The listener's configured skip steps (forward/back independently). */
+  skipSteps?: SkipSteps;
   /** Folder-relative job jumps; omitted when the job has no folder. */
   previousJob?: () => void;
   nextJob?: () => void;
@@ -137,7 +157,10 @@ export function usePlaybackShortcuts(handlers: PlaybackShortcutHandlers): void {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (shouldIgnorePlaybackShortcut(event.target)) return;
-      const shortcut = resolvePlaybackShortcut(event);
+      const shortcut = resolvePlaybackShortcut(
+        event,
+        handlersRef.current.skipSteps,
+      );
       if (!shortcut) return;
 
       event.preventDefault();

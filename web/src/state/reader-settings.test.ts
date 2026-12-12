@@ -49,6 +49,8 @@ describe("sanitizeReaderSettings", () => {
         conveyorWindowSize: 5,
         continuousPlay: false,
         playbackRate: 1.5,
+        skipBackSeconds: 15,
+        skipForwardSeconds: 30,
       }),
     ).toEqual({
       motionMode: "always",
@@ -58,7 +60,18 @@ describe("sanitizeReaderSettings", () => {
       conveyorWindowSize: 5,
       continuousPlay: false,
       playbackRate: 1.5,
+      skipBackSeconds: 15,
+      skipForwardSeconds: 30,
     });
+  });
+
+  test("clamps skip steps and falls back field by field", () => {
+    expect(
+      sanitizeReaderSettings({ skipBackSeconds: 0, skipForwardSeconds: 999 }),
+    ).toMatchObject({ skipBackSeconds: 1, skipForwardSeconds: 120 });
+    expect(
+      sanitizeReaderSettings({ skipBackSeconds: "no", skipForwardSeconds: 20 }),
+    ).toMatchObject({ skipBackSeconds: 10, skipForwardSeconds: 20 });
     expect(
       sanitizeReaderSettings({ conveyorWindowSize: 3 }).conveyorWindowSize,
     ).toBe(3);
