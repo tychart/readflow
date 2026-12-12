@@ -32,6 +32,21 @@ const DEFAULT_PLAYBACK_RATE = 1;
  */
 const TERMINAL_END_EPSILON_SECONDS = 0.5;
 /**
+ * How close to its own end a **terminal** chapter must be before a playhead
+ * that stops advancing is treated as finished, and how long it must stay
+ * stopped.
+ *
+ * Mobile engines differ from desktop here: Chromium on Android can stop an MSE
+ * stream with no `ended`, no `pause` and a buffered end that does not line up
+ * with the manifest's duration (encoder priming, the last append). Firefox
+ * fires `ended` and needs none of this. A terminal job has no future audio, so
+ * "playback was wanted, the playhead is within this range of the end, and it
+ * has not moved for this long" is finished — the alternative is hanging on a
+ * finished chapter, which is exactly what the phone did.
+ */
+const TERMINAL_STALL_RANGE_SECONDS = 1.5;
+const TERMINAL_STALL_MS = 1500;
+/**
  * How often the playback state is re-evaluated while playback is wanted.
  *
  * A hidden page gets **no animation frames** and `timeupdate` stops once the
@@ -372,6 +387,8 @@ export function useMediaSourcePlayer({
   const [lastPlayerError, setLastPlayerError] = useState<string | null>(null);
   const [appendedChunksCount, setAppendedChunksCount] = useState(0);
   const [hasEnded, setHasEnded] = useState(false);
+  /** When a wanted playhead near a terminal chapter's end stopped moving. */
+  const stalledAtEndSinceRef = useRef<number | null>(null);
   const [playerState, setPlayerState] = useState<PlayerState>("idle");
   const [isAutoplayBlocked, setIsAutoplayBlocked] = useState(false);
   const [diagnostics, setDiagnostics] = useState<AudioDiagnostics>({
@@ -406,6 +423,7 @@ export function useMediaSourcePlayer({
     if (streamSessionRef.current === streamKey) return;
     streamSessionRef.current = streamKey;
     wasPlayingRef.current = false;
+    stalledAtEndSinceRef.current = null;
     setHasEnded(false);
   }, [streamKey]);
 
@@ -498,21 +516,43 @@ export function useMediaSourcePlayer({
           renderedDurationRef.current - TERMINAL_END_EPSILON_SECONDS,
         ) &&
       !hasBufferedAhead(audio, nextSnapshot.bufferedUntilSeconds);
+    const wantsPlayback = playIntentRef.current;
+    const isTerminalStream = isTerminalRef.current;
+    const hasDuration = renderedDurationRef.current > PLAYABLE_EPSILON_SECONDS;
+    const nearEnd =
+      nextSnapshot.currentTimeSeconds >=
+      Math.max(0, renderedDurationRef.current - TERMINAL_STALL_RANGE_SECONDS);
+
+    // A terminal chapter whose playhead simply stops near its end is finished,
+    // whatever the engine did or did not fire. Tracked by elapsed time, not by
+    // tick count, so it behaves the same at 2fps on a phone and 60fps on a
+    // desktop; a brief hiccup or a resumed seek clears it.
+    if (wantsPlayback && isTerminalStream && nearEnd) {
+      if (advancedSinceLastSnapshot) {
+        stalledAtEndSinceRef.current = null;
+      } else if (stalledAtEndSinceRef.current === null) {
+        stalledAtEndSinceRef.current = performance.now();
+      }
+    } else {
+      stalledAtEndSinceRef.current = null;
+    }
+    const stalledAtEnd =
+      stalledAtEndSinceRef.current !== null &&
+      performance.now() - stalledAtEndSinceRef.current >= TERMINAL_STALL_MS;
+
     const terminalEnded =
       pendingSeekSecondsRef.current === null &&
       // A paused element sitting at the end is not "playback finished" when it
       // was already paused: that is what a seek to the end of a completed job
-      // looks like. A mobile browser may, however, pause MSE at the natural end
-      // without firing `ended`; accept that transition when the prior snapshot
-      // was playing so the end signal is not lost when the rAF loop stops.
-      playIntentRef.current &&
-      isTerminalRef.current &&
-      renderedDurationRef.current > PLAYABLE_EPSILON_SECONDS &&
+      // looks like. Playing it and then letting it stop is different.
+      wantsPlayback &&
+      isTerminalStream &&
+      hasDuration &&
       // Use the manifest's playable duration for the paused mobile fallback:
       // MSE implementations can under-report the final buffered timestamp by
       // more than the AAC rounding tolerance even though the listener has
       // audibly reached the end of the stream.
-      (bufferedStreamEnded || pausedAtRenderedEnd) &&
+      (bufferedStreamEnded || pausedAtRenderedEnd || stalledAtEnd) &&
       (!advancedSinceLastSnapshot || stoppedAfterPlaying);
 
     if (terminalEnded) {
@@ -1065,6 +1105,31 @@ export function useMediaSourcePlayer({
     };
     const handlePause = () => {
       setIsActuallyPlaying(false);
+      // A mobile engine pauses the element at the end of an MSE stream instead
+      // of firing `ended` (desktop Firefox fires `ended`, which is why the two
+      // could disagree). Decide it *here*, from the values as they are right
+      // now: the provider's pause handler clears the intent for a terminal job,
+      // so a later reconcile tick can no longer tell "the listener paused" from
+      // "the stream ran out". Listener order does not matter either way —
+      // `playIntentRef` only changes on the next commit.
+      const audio = audioRef.current;
+      if (
+        audio &&
+        isTerminalRef.current &&
+        playIntentRef.current &&
+        pendingSeekSecondsRef.current === null &&
+        renderedDurationRef.current > PLAYABLE_EPSILON_SECONDS &&
+        audio.currentTime >=
+          Math.max(
+            0,
+            renderedDurationRef.current - TERMINAL_END_EPSILON_SECONDS,
+          ) &&
+        !hasBufferedAhead(audio, getBufferedEnd(audio))
+      ) {
+        setHasEnded(true);
+        setIsWaitingForData(false);
+        wasPlayingRef.current = false;
+      }
       updatePlaybackState(true);
     };
     const handleWaiting = () => {
@@ -1191,6 +1256,13 @@ export function useMediaSourcePlayer({
       setPlayerState("error");
       return;
     }
+    // `hasEnded` is the authoritative end signal (it also covers an engine that
+    // stopped a little short of the manifest duration), so it wins over the
+    // "playhead is at the very end" inference below.
+    if (hasEnded && isTerminal) {
+      setPlayerState("ended");
+      return;
+    }
     if (
       isTerminal &&
       renderedDurationSeconds > PLAYABLE_EPSILON_SECONDS &&
@@ -1246,10 +1318,6 @@ export function useMediaSourcePlayer({
         return;
       }
       setPlayerState("ready_paused");
-      return;
-    }
-    if (hasEnded && isTerminal) {
-      setPlayerState("ended");
       return;
     }
     if (streamKey && !isStreamPrimed) {

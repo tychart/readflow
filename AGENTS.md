@@ -1166,6 +1166,47 @@ Tests: `PlayerProvider.auto-advance.test.tsx` (one load per end, `positionSecond
 not-ended”), `transport.test.ts` (seek/skip through the anchor) and
 `player/load.test.ts` (resume vs. finished vs. explicit position).
 
+### Ending a chapter: desktop and phone disagree (the end matrix)
+
+The same build advanced chapters on desktop Firefox and hung on a phone, and the
+reason is that engines end an MSE stream in four different ways. All four are
+handled in `useMediaSourcePlayer`; there is no fifth place to add:
+
+| what the engine does | where it is handled |
+|---|---|
+| fires `ended` (Firefox desktop) | `handleEnded` → `setHasEnded(isTerminal)` |
+| fires `pause` at the end, no `ended` (Chromium/Android) | `handlePause` decides **immediately** (see below) |
+| keeps `paused === false` and simply stops advancing | the reconcile's `bufferedStreamEnded` / `pausedAtRenderedEnd` |
+| stops **near** the end with no event, and its final buffered timestamp disagrees with the manifest's summed chunk durations | the bounded **terminal stall** rule |
+
+Two traps are worth remembering:
+
+- **The pause handler must decide before anything clears the intent.** The
+  provider's `pause` handler sets `playIntent: false` for a terminal job (that is
+  how the play button returns to “Play”), after which no later tick can tell “the
+  listener paused” from “the stream ran out”. So `handlePause` checks
+  terminal + intent + no pending seek + at the rendered end + nothing buffered
+  ahead *inside the event*. Listener order cannot break it, because
+  `playIntentRef` only changes on the next commit.
+- **The terminal stall rule is bounded and one-way.** For a terminal chapter the
+  hook remembers when a *wanted* playhead last stopped moving within
+  `TERMINAL_STALL_RANGE_SECONDS` (1.5s) of the end, and calls it finished after
+  `TERMINAL_STALL_MS` (1.5s). It is measured in elapsed time, not ticks, so a
+  2fps phone and a 60fps desktop behave the same, and a resumed seek or a brief
+  hiccup clears it. Do **not** loosen this into “the playhead stopped” for
+  non-terminal jobs: that is producer starvation, which belongs to the stall
+  banner, and to the scheduler.
+
+`hasEnded` is authoritative once set: the player-state derivation returns
+`ended` before the “playhead is at the very end” inference, so a chapter that
+stopped 0.8s short still reads as finished instead of “ready”.
+
+Tests: `media-source.test.tsx` → “recognizes a mobile MSE pause at the terminal
+end without ended”, “a self-pause at the end ends the chapter before the intent is
+cleared”, and “a terminal chapter whose playhead freezes near the end still ends
+(no event at all)” (the last one sets the buffered end 0.8s short of the manifest
+on purpose, so only the stall rule can fire).
+
 ### The audio element lives in a shadow root (media-speed extensions)
 
 **Symptom that started this:** in Firefox the speed presets highlighted, the

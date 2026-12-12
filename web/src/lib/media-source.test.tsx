@@ -1599,6 +1599,173 @@ test("a new stream starts not-ended (the previous chapter's end does not survive
   vi.restoreAllMocks();
 });
 
+test("a self-pause at the end ends the chapter before the intent is cleared", async () => {
+  // The reported desktop-vs-phone split: Firefox fires `ended`, and Chromium on
+  // Android pauses the element at the end of the MSE stream instead. The
+  // provider's `pause` handler clears the play intent for a terminal job (that
+  // is how the play button returns to "Play"), so a reconcile tick one moment
+  // later can no longer tell "the listener paused" from "the stream ran out" —
+  // and the chapter never advanced. The pause handler must decide right then.
+  let bufferedEnd = 0;
+  let simulatedCurrentTime = 0;
+  let simulatedPaused = true;
+
+  installBufferedAudioState(() => bufferedEnd);
+  installRecordingMediaSource([], () => bufferedEnd);
+  HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/init")) {
+      bufferedEnd = 0.5;
+      return { ok: true, arrayBuffer: async () => new Uint8Array([9]).buffer };
+    }
+    bufferedEnd = 4;
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  function Harness({ intent }: { intent: boolean }) {
+    const { audioRef, hasEnded, playerState } = useMediaSourcePlayer({
+      jobId: "job-1",
+      manifest: buildManifest([0, 1]),
+      playbackAnchorIndex: 0,
+      playIntent: intent,
+      isTerminal: true,
+    });
+
+    useEffect(() => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      Object.defineProperty(audio, "currentTime", {
+        configurable: true,
+        get: () => simulatedCurrentTime,
+        set: (value: number) => {
+          simulatedCurrentTime = value;
+        },
+      });
+      Object.defineProperty(audio, "paused", {
+        configurable: true,
+        get: () => simulatedPaused,
+      });
+    }, [audioRef]);
+
+    return (
+      <div data-ended={hasEnded ? "yes" : "no"} data-state={playerState}>
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  const { container, rerender } = render(<Harness intent />);
+  const audio = container.querySelector("audio");
+  await waitFor(() => expect(bufferedEnd).toBe(4));
+
+  act(() => {
+    simulatedCurrentTime = 3.9;
+    simulatedPaused = false;
+    audio?.dispatchEvent(new Event("play"));
+    audio?.dispatchEvent(new Event("timeupdate"));
+  });
+  await waitFor(() =>
+    expect(container.firstChild).toHaveAttribute("data-state", "playing"),
+  );
+
+  act(() => {
+    simulatedCurrentTime = 4;
+    simulatedPaused = true;
+    audio?.dispatchEvent(new Event("pause"));
+  });
+  // What the provider does in response to that pause, before any tick.
+  rerender(<Harness intent={false} />);
+
+  await waitFor(() =>
+    expect(container.firstChild).toHaveAttribute("data-ended", "yes"),
+  );
+  expect(container.firstChild).toHaveAttribute("data-state", "ended");
+});
+
+test("a terminal chapter whose playhead freezes near the end still ends (no event at all)", async () => {
+  // Android Chromium's other ending: no `ended`, no `pause`, and a buffered end
+  // that does not line up with the manifest duration. The playhead just stops.
+  // Desktop Firefox fires `ended`, so only a browser matrix catches this.
+  let bufferedEnd = 0;
+  let simulatedCurrentTime = 0;
+
+  installBufferedAudioState(() => bufferedEnd);
+  installRecordingMediaSource([], () => bufferedEnd);
+  HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/init")) {
+      bufferedEnd = 0.5;
+      return { ok: true, arrayBuffer: async () => new Uint8Array([9]).buffer };
+    }
+    bufferedEnd = 4;
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  function Harness() {
+    const { audioRef, hasEnded, playerState } = useMediaSourcePlayer({
+      jobId: "job-1",
+      manifest: buildManifest([0, 1]),
+      playbackAnchorIndex: 0,
+      playIntent: true,
+      isTerminal: true,
+    });
+
+    useEffect(() => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      Object.defineProperty(audio, "currentTime", {
+        configurable: true,
+        get: () => simulatedCurrentTime,
+        set: (value: number) => {
+          simulatedCurrentTime = value;
+        },
+      });
+      Object.defineProperty(audio, "paused", {
+        configurable: true,
+        get: () => false,
+      });
+    }, [audioRef]);
+
+    return (
+      <div data-ended={hasEnded ? "yes" : "no"} data-state={playerState}>
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  const { container } = render(<Harness />);
+  const audio = container.querySelector("audio");
+  await waitFor(() => expect(bufferedEnd).toBe(4));
+
+  act(() => {
+    simulatedCurrentTime = 3.9;
+    audio?.dispatchEvent(new Event("play"));
+    audio?.dispatchEvent(new Event("timeupdate"));
+  });
+  await waitFor(() =>
+    expect(container.firstChild).toHaveAttribute("data-state", "playing"),
+  );
+
+  // The audio stops 0.8s short of the manifest duration, because the engine's
+  // final buffered timestamp disagrees with the summed chunk durations — the
+  // exact mismatch that made the precise "buffered end reached" rule miss.
+  act(() => {
+    simulatedCurrentTime = 3.2;
+    bufferedEnd = 3.2;
+    audio?.dispatchEvent(new Event("timeupdate"));
+  });
+
+  await waitFor(
+    () => expect(container.firstChild).toHaveAttribute("data-ended", "yes"),
+    { timeout: 5_000 },
+  );
+  expect(container.firstChild).toHaveAttribute("data-state", "ended");
+});
+
 test("recognizes a mobile MSE pause at the terminal end without ended", async () => {
   let bufferedEnd = 0;
   let simulatedCurrentTime = 0;
