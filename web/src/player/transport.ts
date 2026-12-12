@@ -113,10 +113,7 @@ export function seekToJobSeconds(jobSeconds: number): void {
 
   const chapter =
     chapterAtStreamSeconds(state.chapters, streamSeconds) ?? current;
-  const chapterJobSeconds = jobSecondsForStreamSeconds(
-    chapter,
-    streamSeconds,
-  );
+  const chapterJobSeconds = jobSecondsForStreamSeconds(chapter, streamSeconds);
   if (!playerIsSecondsLoaded(streamSeconds)) {
     // Not in memory: evicted, not appended yet, or beyond what the pump holds.
     // Reopening is the only way to land exactly where the listener asked — a

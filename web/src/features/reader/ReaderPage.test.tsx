@@ -3278,19 +3278,15 @@ test("a jump before the resume point reloads and lands on the requested chunk", 
   await waitFor(() => expect(stream.mediaSourceCount).toBe(1));
   const before = stream.mediaSourceCount;
 
-  await userEvent.setup().click(
-    screen.getByRole("button", { name: "Jump playback to chunk 2" }),
-  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Jump playback to chunk 2" }));
 
   // Reopened at chunk 2: a new stream, with the playhead at its start and the
   // clock showing the requested position (4s), not the old resume point.
-  await waitFor(() =>
-    expect(stream.mediaSourceCount).toBeGreaterThan(before),
-  );
+  await waitFor(() => expect(stream.mediaSourceCount).toBeGreaterThan(before));
   await waitFor(() => expect(audio.currentTime).toBeCloseTo(0, 5));
-  expect(
-    usePlayerStore.getState().pendingSeekJobSeconds,
-  ).toBeNull();
+  expect(usePlayerStore.getState().pendingSeekJobSeconds).toBeNull();
 });
 
 test("starts a job at the top of the page", async () => {
