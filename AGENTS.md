@@ -730,7 +730,12 @@ pure logic and thin components:
   state, and turns row actions into API calls. The selected folder is the URL,
   so the tree is bookmarkable and Back works.
 - `LibraryTree.tsx` — nested folder navigation with expand/collapse, counts and
-  the Trash entry. On phones it renders inside a drawer.
+  the Trash entry. On phones it renders inside a drawer. **Trash sits with
+  Library at the top of the tree, above a divider and the folders.** It used to
+  be pinned to the bottom with `mt-auto`, which put it at the bottom of the
+  *page-length* sidebar — inside a folder with a few rows it was far below the
+  fold (and only looked fine when the pane happened to be short). A top-level
+  destination should not depend on how tall the document is.
 - `LibraryPane.tsx` / `LibraryRow.tsx` — breadcrumb, toolbar, search, ordered
   rows and the bulk bar. Row actions live in a `⋮` menu whose destructive item
   is last; deletion goes to the trash (which is the undo) and **always asks
@@ -3266,6 +3271,8 @@ Library page (`/`, `/library/:folderId`):
 Trash page (`/trash`):
 
 - deferred folders/jobs with their subtree job count and deletion time
+- a select-all checkbox in the bulk bar (native, with the real `indeterminate`
+  property for a partial selection) beside the selection count
 - restore selected (a folder restores its whole subtree)
 - delete forever / empty trash, both behind a confirm
 
@@ -3798,6 +3805,17 @@ Shared-dialog round:
    replaced writing `Number(value)` through to the store on every keystroke,
    where an empty string became `0` and got clamped to the minimum (the "it
    always keeps one digit" bug).
+
+Trash navigation round:
+
+1. **The Trash entry moved to the top of the library tree**, directly under
+   Library, instead of being pushed to the bottom of the sidebar with
+   `mt-auto`. Inside a folder it was below the fold whenever the pane had a few
+   rows; the e2e test pins it inside the first viewport on a 30-job folder.
+2. **The Trash page has a select-all checkbox** in the bulk bar, with a native
+   `indeterminate` state for a partial selection, and the selection is pruned
+   when a live refresh removes an entry so a stale id can never be restored or
+   purged.
 
 Trash-confirmation round:
 

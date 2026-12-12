@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -27,7 +27,16 @@ export function TrashPage() {
 
   const refresh = useCallback(async () => {
     try {
-      setEntries(await api.getTrash());
+      const next = await api.getTrash();
+      setEntries(next);
+      // A live refresh can drop entries someone else restored or purged. Drop
+      // their ids too, so "Restore selected" never sends stale ones.
+      setSelection((previous) => {
+        if (previous.size === 0) return previous;
+        const live = new Set(next.map((entry) => entry.id));
+        const retained = new Set([...previous].filter((id) => live.has(id)));
+        return retained.size === previous.size ? previous : retained;
+      });
       setError(null);
     } catch (loadError) {
       setError(
@@ -64,6 +73,18 @@ export function TrashPage() {
     },
     [refresh],
   );
+
+  const allSelected = entries.length > 0 && selection.size === entries.length;
+  const partiallySelected = selection.size > 0 && !allSelected;
+  const selectAllRef = useRef<HTMLInputElement>(null);
+
+  // A native checkbox can only show "some" through the DOM property, which has
+  // no JSX equivalent.
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = partiallySelected;
+    }
+  }, [partiallySelected]);
 
   if (loading) {
     return (
@@ -155,6 +176,22 @@ export function TrashPage() {
 
       {entries.length > 0 ? (
         <div className="sticky bottom-2 z-20 mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-raised)] px-3 py-2 shadow-lg">
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-[var(--ink-secondary)]">
+            <input
+              checked={allSelected}
+              className="h-4 w-4 accent-[var(--amber)]"
+              onChange={(event) =>
+                setSelection(
+                  event.target.checked
+                    ? new Set(entries.map((entry) => entry.id))
+                    : new Set(),
+                )
+              }
+              ref={selectAllRef}
+              type="checkbox"
+            />
+            Select all
+          </label>
           <span className="text-sm text-[var(--ink-secondary)]">
             {selection.size > 0
               ? `${selection.size} selected`

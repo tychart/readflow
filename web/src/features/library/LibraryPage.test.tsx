@@ -520,6 +520,126 @@ it("play folder resumes at the first job that is not read", async () => {
   expect(await screen.findByText("/jobs/hyperion?play=1")).toBeInTheDocument();
 });
 
+function trashEntry(
+  id: string,
+  name: string,
+  kind: "job" | "folder" = "job",
+): Record<string, unknown> {
+  return {
+    id,
+    kind,
+    name,
+    parent_id: null,
+    job_count: kind === "folder" ? 2 : 1,
+    created_at: "2023-11-14T22:13:20Z",
+  };
+}
+
+function installTrash() {
+  const calls: Call[] = [];
+  const entries = [
+    trashEntry("entry-1", "Old job"),
+    trashEntry("entry-2", "Old folder", "folder"),
+    trashEntry("entry-3", "Another job"),
+  ];
+  globalThis.fetch = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, url, body: init?.body ?? null });
+      if (url.endsWith("/api/trash") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => structuredClone(entries),
+        };
+      }
+      return { ok: true, status: 204, json: async () => ({}) };
+    },
+  ) as unknown as typeof fetch;
+  return { calls };
+}
+
+it("select all in the trash selects every entry", async () => {
+  installTrash();
+  const user = userEvent.setup();
+  renderLibrary("/trash");
+
+  await user.click(await screen.findByRole("checkbox", { name: "Select all" }));
+
+  for (const name of ["Old job", "Old folder", "Another job"]) {
+    expect(
+      screen.getByRole("checkbox", { name: `Select ${name}` }),
+    ).toBeChecked();
+  }
+  expect(screen.getByText("3 selected")).toBeInTheDocument();
+});
+
+it("unchecking select all clears the trash selection", async () => {
+  installTrash();
+  const user = userEvent.setup();
+  renderLibrary("/trash");
+
+  const selectAll = await screen.findByRole("checkbox", { name: "Select all" });
+  await user.click(selectAll);
+  await user.click(selectAll);
+
+  expect(selectAll).not.toBeChecked();
+  expect(
+    screen.getByRole("checkbox", { name: "Select Old job" }),
+  ).not.toBeChecked();
+  expect(
+    screen.getByRole("button", { name: "Restore selected" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Delete forever" })).toBeDisabled();
+});
+
+it("select all shows a partial state for a partial selection", async () => {
+  installTrash();
+  const user = userEvent.setup();
+  renderLibrary("/trash");
+
+  const selectAll = (await screen.findByRole("checkbox", {
+    name: "Select all",
+  })) as HTMLInputElement;
+  await user.click(screen.getByRole("checkbox", { name: "Select Old job" }));
+
+  expect(selectAll.checked).toBe(false);
+  expect(selectAll.indeterminate).toBe(true);
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+it("select all then restore sends every selected id", async () => {
+  const { calls } = installTrash();
+  const user = userEvent.setup();
+  renderLibrary("/trash");
+
+  await user.click(await screen.findByRole("checkbox", { name: "Select all" }));
+  await user.click(screen.getByRole("button", { name: "Restore selected" }));
+
+  await waitFor(() => {
+    const restoreCall = calls.find((call) =>
+      call.url.endsWith("/api/trash/restore"),
+    );
+    expect(JSON.parse(String(restoreCall?.body))).toEqual({
+      entry_ids: ["entry-1", "entry-2", "entry-3"],
+    });
+  });
+});
+
+it("keeps the trash entry above the folders in the sidebar", async () => {
+  installApi();
+  renderLibrary("/library/books");
+
+  const tree = await screen.findByRole("navigation", { name: "Folders" });
+  const trash = within(tree).getByRole("button", { name: /^Trash/ });
+  const books = within(tree).getByRole("button", { name: "Books" });
+
+  expect(
+    trash.compareDocumentPosition(books) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
 it("restores trashed items", async () => {
   const calls: Call[] = [];
   globalThis.fetch = vi.fn(

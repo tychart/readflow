@@ -1867,6 +1867,125 @@ test("moving a job to the trash asks for confirmation first", async ({
   expect(deletes.at(0)).toEqual({ items: [{ kind: "job", id: "a" }] });
 });
 
+test("the trash entry stays in view in the sidebar inside a folder", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.route("**/api/library", async (route) => {
+    await route.fulfill({
+      json: {
+        folders: [
+          {
+            id: "books",
+            name: "Books",
+            parent_id: null,
+            position: 0,
+            job_count: 30,
+            folder_count: 0,
+            progress_fraction: 0.5,
+          },
+        ],
+        jobs: Array.from({ length: 30 }, (_, index) =>
+          libraryJob(`j${index}`, `Job ${index + 1}`, "books", index),
+        ),
+        trash_count: 2,
+      },
+    });
+  });
+
+  await page.goto("/library/books");
+
+  const trash = page
+    .getByRole("navigation", { name: "Folders" })
+    .getByRole("button", { name: /^Trash/ });
+  await expect(trash).toBeVisible();
+  // Inside the first viewport without scrolling. `mt-auto` used to place it at
+  // the bottom of a page-length sidebar, far below the fold.
+  const box = await trash.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThan(0);
+  expect(box!.y).toBeLessThan(720);
+  await expect(trash).toContainText("2");
+
+  await trash.click();
+  await expect(page.getByRole("heading", { name: "Trash" })).toBeVisible();
+});
+
+test("the trash select-all control selects and purges every entry", async ({
+  page,
+}) => {
+  const purges: unknown[] = [];
+  await page.route("**/api/trash", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    await route.fulfill({
+      json: [
+        {
+          id: "e1",
+          kind: "job",
+          name: "Old job",
+          parent_id: null,
+          job_count: 1,
+          created_at: "2024-01-01T00:00:00Z",
+        },
+        {
+          id: "e2",
+          kind: "folder",
+          name: "Old folder",
+          parent_id: null,
+          job_count: 3,
+          created_at: "2024-01-02T00:00:00Z",
+        },
+        {
+          id: "e3",
+          kind: "job",
+          name: "Another job",
+          parent_id: null,
+          job_count: 1,
+          created_at: "2024-01-03T00:00:00Z",
+        },
+      ],
+    });
+  });
+  await page.route("**/api/trash/purge", async (route) => {
+    purges.push(route.request().postDataJSON());
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto("/trash");
+  const selectAll = page.getByRole("checkbox", { name: "Select all" });
+
+  await selectAll.check();
+  for (const name of ["Old job", "Old folder", "Another job"]) {
+    await expect(
+      page.getByRole("checkbox", { name: `Select ${name}` }),
+    ).toBeChecked();
+  }
+  await expect(page.getByText("3 selected")).toBeVisible();
+
+  // A partial selection is a real native indeterminate checkbox.
+  await page.getByRole("checkbox", { name: "Select Another job" }).uncheck();
+  expect(
+    await selectAll.evaluate(
+      (element) => (element as HTMLInputElement).indeterminate,
+    ),
+  ).toBe(true);
+  await page.getByRole("checkbox", { name: "Select Another job" }).check();
+
+  await page.getByRole("button", { name: "Delete forever" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete selected items?" });
+  await expect(dialog).toContainText("3 items");
+  await dialog.getByRole("button", { name: "Delete forever" }).click();
+
+  await expect.poll(() => purges.length, { timeout: 2_000 }).toBeGreaterThan(0);
+  expect(purges.at(0)).toEqual({
+    entry_ids: ["e1", "e2", "e3"],
+    empty: false,
+  });
+});
+
 // NOTE: chapter hand-off is no longer a route change. The player streams a
 // playlist and moves a chapter cursor across it (`web/src/player/playlist.ts`,
 // `stream.ts`), which is exercised by the unit tests: a browser without AAC

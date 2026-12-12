@@ -98,6 +98,28 @@ export function LibraryTree({
             Library
           </button>
         </li>
+        <li>
+          {/* Trash is a top-level destination, so it sits with Library rather
+              than at the bottom of the tree. `mt-auto` put it at the bottom of
+              the *page-length* sidebar, which pushed it out of view as soon as a
+              folder had a few rows. */}
+          <button
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
+            onClick={onOpenTrash}
+            type="button"
+          >
+            <span>Trash</span>
+            {snapshot.trash_count > 0 ? (
+              <span className="rounded-full bg-[var(--hover-bg)] px-1.5 text-[10px] tabular-nums">
+                {snapshot.trash_count}
+              </span>
+            ) : null}
+          </button>
+        </li>
+        <li
+          aria-hidden="true"
+          className="my-1.5 border-t border-[var(--line)]"
+        />
         {roots.map((node) => renderNode(node, 0))}
         {roots.length === 0 ? (
           <li className="px-2 py-2 text-xs text-[var(--ink-secondary)]">
@@ -105,20 +127,6 @@ export function LibraryTree({
           </li>
         ) : null}
       </ul>
-      <div className="mt-auto border-t border-[var(--line)] pt-2">
-        <button
-          className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sm text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
-          onClick={onOpenTrash}
-          type="button"
-        >
-          <span>Trash</span>
-          {snapshot.trash_count > 0 ? (
-            <span className="rounded-full bg-[var(--hover-bg)] px-1.5 text-[10px] tabular-nums">
-              {snapshot.trash_count}
-            </span>
-          ) : null}
-        </button>
-      </div>
     </nav>
   );
 }
