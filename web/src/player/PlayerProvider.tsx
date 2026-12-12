@@ -6,11 +6,10 @@ import {
   useRef,
 } from "react";
 import { ShadowAudio } from "../components/ShadowAudio";
+import { useReaderSettings } from "../hooks/useReaderSettings";
 import { api } from "../lib/api";
 import { liveClient } from "../lib/live-client";
 import { useMediaSourcePlayer } from "../lib/media-source";
-import { getReaderSettings } from "../state/reader-settings";
-import { isAtJobEnd, resolveAutoAdvance } from "./auto-advance";
 import { collectHeardChunkIndexes } from "./heard";
 import { loadJobIntoPlayer } from "./load";
 import {
@@ -24,22 +23,13 @@ import {
   registerPlayerControls,
   usePlayerStore,
 } from "./player-store";
+import { chapterAtStreamSeconds, type PlaylistChapter } from "./playlist";
+import { ensureStreamAhead } from "./stream";
 import { pausePlaybackIntent, resumePlayback } from "./transport";
 
 const PLAYBACK_SYNC_INTERVAL_MS = 3_000;
 /** How close to the end of the buffered stream counts as "finished". */
 const GAP_BUFFERING_EPSILON_SECONDS = 0.5;
-/**
- * How close to its end a stream/playhead must be for "the engine stopped" to
- * count as finishing the chapter. A little looser than the buffering epsilon
- * because an engine's final timestamp can sit behind the summed chunk durations
- * (encoder padding, the last append), and being strict there is exactly how a
- * finished chapter failed to advance on a phone.
- */
-const END_DETECTION_SLACK_SECONDS = 1.5;
-/** `HTMLMediaElement.HAVE_FUTURE_DATA`; below it the element has no next frame. */
-const HAVE_FUTURE_DATA = 3;
-
 /**
  * Owns the single `<audio>` element and the media stream for the whole app.
  *
@@ -51,28 +41,42 @@ const HAVE_FUTURE_DATA = 3;
  */
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const job = usePlayerStore((state) => state.job);
+  const chapters = usePlayerStore((state) => state.chapters);
   const durationSeconds = usePlayerStore((state) => state.durationSeconds);
   const manifest = usePlayerStore((state) => state.manifest);
-  const anchorIndex = usePlayerStore((state) => state.anchorIndex);
   const anchorOffsetSeconds = usePlayerStore(
     (state) => state.anchorOffsetSeconds,
   );
   const streamRestartKey = usePlayerStore((state) => state.streamRestartKey);
-  const pendingSeekJobSeconds = usePlayerStore(
-    (state) => state.pendingSeekJobSeconds,
+  const pendingSeekStreamSeconds = usePlayerStore(
+    (state) => state.pendingSeekStreamSeconds,
   );
   const playIntent = usePlayerStore((state) => state.playIntent);
+  const readerSettings = useReaderSettings();
+
+  const lastChapter = chapters.at(-1) ?? null;
+  /**
+   * True when nothing more will ever be appended to the stream: continuous
+   * play is off, or this is the last chapter of the folder and it is fully
+   * rendered. That is the only "the book ended" state the media hook knows —
+   * individual chapters are just a cursor moving across the stream.
+   */
+  const playlistComplete =
+    !readerSettings.continuousPlay ||
+    (!!lastChapter && lastChapter.isTerminal && !lastChapter.nextJobId);
 
   const player = useMediaSourcePlayer({
-    jobId: job?.id ?? "",
+    // The stream's identity is its *origin*, never the chapter under the
+    // playhead: changing this at a boundary would rebuild the stream — the
+    // exact thing this design exists to avoid.
+    jobId: chapters[0]?.jobId ?? "",
     manifest,
-    playbackAnchorIndex: anchorIndex,
+    playbackAnchorIndex: 0,
     playIntent,
-    isTerminal: job?.isTerminal ?? false,
-    pendingSeekSeconds:
-      pendingSeekJobSeconds === null
-        ? null
-        : Math.max(0, pendingSeekJobSeconds - anchorOffsetSeconds),
+    // The hook's "terminal" means *the stream has nothing more coming*, which
+    // is the playlist's end, not a chapter's.
+    isTerminal: playlistComplete,
+    pendingSeekSeconds: pendingSeekStreamSeconds,
     onSeekApplied: () => usePlayerStore.getState().seekApplied(),
     streamRestartKey,
   });
@@ -235,16 +239,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // A seek is a deliberate position change, so report it as soon as the player
   // applies it instead of waiting for the next interval.
-  const previousPendingSeekRef = useRef(pendingSeekJobSeconds);
+  const previousPendingSeekRef = useRef(pendingSeekStreamSeconds);
   useEffect(() => {
     if (
       previousPendingSeekRef.current !== null &&
-      pendingSeekJobSeconds === null
+      pendingSeekStreamSeconds === null
     ) {
       syncPlayback(true);
     }
-    previousPendingSeekRef.current = pendingSeekJobSeconds;
-  }, [pendingSeekJobSeconds, syncPlayback]);
+    previousPendingSeekRef.current = pendingSeekStreamSeconds;
+  }, [pendingSeekStreamSeconds, syncPlayback]);
 
   // Persist progress when the tab goes away. Pausing/seek events already
   // flush; this covers a closed tab or a phone switching apps.
@@ -261,110 +265,40 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, [syncPlayback]);
 
-  // Auto-advance is a property of the end of a job, not of the reader page.
+  // ── The stream continues; the *chapter cursor* moves ──────────────────────
   //
-  // Two signals mean "this chapter is over", and both resolve to one decision:
+  // Crossing a chapter boundary used to stop the audio: a new MediaSource, a new
+  // `play()`, and on a locked phone the OS accepted that session and then
+  // starved it (the clock ran two minutes with nothing audible). The stream now
+  // already contains the next chapter (appended ahead of the playhead), so the
+  // only thing that happens at a boundary is this cursor move.
   //
-  // 1. `hasEnded` — the hook saw `ended`, or reconciled an engine that stopped
-  //    by itself.
-  // 2. **The stream ran out at the job's end** — a stopped element with nothing
-  //    buffered ahead of the playhead, and a playhead at the job's real end.
-  //
-  // (2) exists because engines disagree about ending an MSE stream and because
-  // the *intent* flag is not trustworthy by the time the end is visible: a phone
-  // engine pauses the element at the end, the `pause` handler clears the intent
-  // (that is how the play button returns to "Play"), and everything that then
-  // asks "was playback wanted?" answers no. It needs no event, no poke from the
-  // engine and no intent flag — only the state of the stream:
-  //
-  //   terminal chapter · playhead at the *job's* end · element not playing ·
-  //   and either the element has no future data or nothing is buffered ahead.
-  //
-  // That is engine-independent (which is the whole point: the same build worked
-  // on desktop Firefox and not on Chromium/Android), and it cannot fire
-  // mid-chapter or at a gap, because the playhead is nowhere near the job's end
-  // there. A listener who pauses with audio still buffered ahead does not
-  // trigger it either.
-  //
-  // The advance is tracked per (job, end occurrence), so neither signal can
-  // advance the same chapter twice — that was the "it skips two chapters" bug.
-  const streamRanOutAtJobEnd =
-    !!job?.isTerminal &&
-    !isActuallyPlaying &&
-    renderedDurationSeconds > END_DETECTION_SLACK_SECONDS &&
-    isAtJobEnd(
-      anchorOffsetSeconds + currentTimeSeconds,
-      durationSeconds,
-      END_DETECTION_SLACK_SECONDS,
-    ) &&
-    // The engine gave up on the last frames (no future data), or the playhead
-    // is already sitting on the last of the buffered audio.
-    (diagnostics.readyState < HAVE_FUTURE_DATA ||
-      bufferedUntilSeconds <=
-        currentTimeSeconds + GAP_BUFFERING_EPSILON_SECONDS);
-
-  const advanceRef = useRef<{
-    jobId: string | null;
-    advancedFor: string | null;
-  }>({ jobId: null, advancedFor: null });
+  // Order matters: close out the chapter being left (its final position and its
+  // heard marks) *before* the store names the next one, or those reports land on
+  // the wrong chapter.
   useEffect(() => {
-    const state = usePlayerStore.getState();
-    const jobId = state.job?.id ?? null;
-    const track = advanceRef.current;
-    if (track.jobId !== jobId) {
-      // First render of a chapter: whatever end state is still around belongs
-      // to the chapter we just left.
-      track.jobId = jobId;
-      track.advancedFor = null;
-      return;
+    if (chapters.length === 0) return;
+    const chapter = chapterAtStreamSeconds(chapters, currentTimeSeconds);
+    if (!chapter || chapter.jobId === job?.id) return;
+    const previous: PlaylistChapter | undefined = job
+      ? chapters.find((entry) => entry.jobId === job.id)
+      : undefined;
+    if (previous) syncPlayback(true, usePlayerStore.getState().playIntent);
+    usePlayerStore.getState().setCurrentChapter(chapter.jobId);
+    // The route follows the audio only when it was showing the chapter we just
+    // left; a listener browsing elsewhere is never moved.
+    if (previous && getViewedJobId() === previous.jobId) {
+      playerNavigate(`/jobs/${chapter.jobId}`);
     }
-    if (!hasEnded && !streamRanOutAtJobEnd) {
-      // A replay (or a new chapter) is a new chance to advance.
-      track.advancedFor = null;
-      return;
-    }
-    if (track.advancedFor === jobId) return;
-    const nextJobId = resolveAutoAdvance({
-      job: state.job,
-      hasEnded: hasEnded || streamRanOutAtJobEnd,
-      streamEndSeconds:
-        state.anchorOffsetSeconds + state.renderedDurationSeconds,
-      durationSeconds: state.durationSeconds,
-      continuousPlay: getReaderSettings().continuousPlay,
-    });
-    if (!nextJobId) return;
-    track.advancedFor = jobId;
-    // Swap the stream without touching the route. Mounting the next chapter's
-    // document in the background would fetch and render a whole book on a
-    // locked phone, and a listener browsing elsewhere must not be moved. The
-    // route only follows when it was showing the chapter that just finished.
-    const followsTheAudio = getViewedJobId() === jobId;
-    void loadJobIntoPlayer(nextJobId, {
-      autoplay: true,
-      // Sequential listening continues at the start of the next chapter. The
-      // saved position is for opening a chapter deliberately: resuming it here
-      // made the transition depend on that chapter's read state, which read as
-      // "sometimes it starts over, sometimes it lands in the middle".
-      positionSeconds: 0,
-    }).then((loaded) => {
-      if (loaded && followsTheAudio) playerNavigate(`/jobs/${nextJobId}`);
-    });
-    // `nextJobId`/`isTerminal`/`durationSeconds` are in the deps because folder
-    // metadata can arrive *after* the end (a mobile tab can miss the library
-    // update), and the decision must be retried then, not on the next play.
-  }, [
-    bufferedUntilSeconds,
-    currentTimeSeconds,
-    diagnostics.readyState,
-    durationSeconds,
-    hasEnded,
-    isActuallyPlaying,
-    job?.id,
-    job?.isTerminal,
-    job?.nextJobId,
-    renderedDurationSeconds,
-    streamRanOutAtJobEnd,
-  ]);
+  }, [chapters, currentTimeSeconds, job, syncPlayback]);
+
+  // Keep the stream fed: append the next chapter (or the rest of a chapter the
+  // scheduler is still writing) while the queued audio runs low. This is the
+  // whole of "auto-advance" now — no end detection, no new playback session.
+  useEffect(() => {
+    if (chapters.length === 0) return;
+    void ensureStreamAhead();
+  }, [chapters, currentTimeSeconds, readerSettings.continuousPlay]);
 
   useEffect(() => {
     const audio = audioRef.current;

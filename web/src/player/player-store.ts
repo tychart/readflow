@@ -13,6 +13,12 @@ import { create } from "zustand";
 
 import type { PlayerState } from "../lib/media-source";
 import type { Chunk, JobManifest } from "../types/api";
+import {
+  buildPlaylistManifest,
+  chainChapters,
+  chapterByJobId,
+  type PlaylistChapter,
+} from "./playlist";
 
 export interface PlayerJob {
   id: string;
@@ -169,14 +175,8 @@ export function closePlayer(): void {
   controls?.pausePlayback();
   usePlayerStore.setState({
     ...IDLE_OUTPUTS,
-    job: null,
-    manifest: null,
-    chunks: [],
-    anchorIndex: 0,
-    anchorOffsetSeconds: 0,
-    durationSeconds: 0,
+    ...EMPTY_PLAYLIST,
     streamRestartKey: 0,
-    pendingSeekJobSeconds: null,
     playIntent: false,
     lastSyncError: null,
   });
@@ -188,14 +188,8 @@ export function resetPlayerStore(): void {
   controls = null;
   usePlayerStore.setState({
     ...IDLE_OUTPUTS,
-    job: null,
-    manifest: null,
-    chunks: [],
-    anchorIndex: 0,
-    anchorOffsetSeconds: 0,
-    durationSeconds: 0,
+    ...EMPTY_PLAYLIST,
     streamRestartKey: 0,
-    pendingSeekJobSeconds: null,
     playIntent: false,
     lastSyncError: null,
   });
@@ -205,44 +199,56 @@ export function getPlayerControls(): PlayerControls | null {
   return controls;
 }
 
+export interface StreamSource {
+  /** The stream's init segment: every chapter in a folder shares one codec. */
+  initSegmentUrl: string | null;
+  mimeType: string;
+  /** Part of the media hook's stream key, together with the origin chapter. */
+  audioEpoch: number;
+}
+
 interface PlayerStore extends PlayerOutputs {
+  /**
+   * The media stream: chapters appended back to back, in play order. A chapter
+   * boundary is a cursor moving across it, never a new playback session — see
+   * `playlist.ts`.
+   */
+  chapters: PlaylistChapter[];
+  streamSource: StreamSource | null;
+  /** The chapter the playhead is inside: what every surface calls "now playing". */
   job: PlayerJob | null;
+  /** The flat stream manifest handed to the media hook. */
   manifest: JobManifest | null;
-  /** Active (one take per index) chunks of the open job, for the timeline. */
+  /** The current chapter's chunks (timeline, waveforms). */
   chunks: Chunk[];
-  anchorIndex: number;
-  /** Job-timeline seconds at the start of the anchor chunk. */
+  /** Current chapter length, for the clocks. */
+  durationSeconds: number;
+  /** `streamSeconds + anchorOffsetSeconds` is the current chapter's job time. */
   anchorOffsetSeconds: number;
+  /** The current chapter's first chunk index (the reader's playback model). */
+  anchorIndex: number;
   streamRestartKey: number;
-  /** Seek target in job-timeline seconds, cleared when the player applies it. */
+  /** Seek target: stream seconds for the player, chapter seconds for the UI. */
+  pendingSeekStreamSeconds: number | null;
   pendingSeekJobSeconds: number | null;
   playIntent: boolean;
   lastSyncError: string | null;
 
-  openJob(job: PlayerJob): void;
-  /** Total known duration of the job timeline, for the mini-player's bar. */
-  durationSeconds: number;
-  /**
-   * The chapter's audio and its chunks. Written by the loader that opens the
-   * job and by the reader while it is the open document (the scheduler appends
-   * chunks, and a job completes, while you listen). The anchor is deliberately
-   * *not* part of it: `setAnchorIndex` is the only writer of the anchor and its
-   * offset, so they cannot drift apart.
-   */
-  setStream(stream: {
-    manifest: JobManifest | null;
-    chunks: Chunk[];
-    durationSeconds: number;
+  /** Replace the whole stream (open a chapter, or rebuild after a seek). */
+  setPlaylist(input: {
+    chapters: PlaylistChapter[];
+    source: StreamSource;
+    currentJobId?: string;
+    playIntent?: boolean;
   }): void;
-  /**
-   * Move the stream's start. The offset is the new anchor chunk's job-timeline
-   * start and must be written with it: the player maps a pending seek through
-   * `jobSeconds - anchorOffsetSeconds`, so an index without its offset seeks to
-   * the wrong place and the playbar counts the offset twice.
-   */
-  setAnchorIndex(index: number, offsetSeconds: number): void;
+  /** Continue the stream with the next chapter (no gap, no new session). */
+  appendChapter(chapter: PlaylistChapter): void;
+  /** Refresh one chapter's metadata/chunks (a job completes while you listen). */
+  syncChapter(chapter: PlaylistChapter): void;
+  /** The playhead crossed into another chapter. */
+  setCurrentChapter(jobId: string): void;
   restartStream(): void;
-  requestSeek(jobSeconds: number | null): void;
+  requestSeek(jobSeconds: number, streamSeconds: number): void;
   seekApplied(): void;
   setPlayIntent(intent: boolean): void;
   setPlaybackRate(rate: number): void;
@@ -250,75 +256,137 @@ interface PlayerStore extends PlayerOutputs {
   setLastSyncError(error: string | null): void;
 }
 
-export const usePlayerStore = create<PlayerStore>((set) => ({
-  ...IDLE_OUTPUTS,
+/** The derived "current chapter" view, from the playlist and the cursor. */
+function describeChapter(
+  chapters: PlaylistChapter[],
+  currentJobId: string | null,
+) {
+  const chapter =
+    chapterByJobId(chapters, currentJobId) ??
+    chapters.find((entry) => entry.chunks.length > 0) ??
+    null;
+  return {
+    job: chapter
+      ? {
+          id: chapter.jobId,
+          title: chapter.title,
+          isTerminal: chapter.isTerminal,
+          audioEpoch: chapter.audioEpoch,
+          folderId: chapter.folderId,
+          nextJobId: chapter.nextJobId,
+          previousJobId: chapter.previousJobId,
+        }
+      : null,
+    chunks: chapter?.chunks ?? [],
+    durationSeconds: chapter?.durationSeconds ?? 0,
+    // Stream seconds are element time; job seconds are the chapter's timeline.
+    anchorOffsetSeconds: chapter
+      ? chapter.audioStartSeconds - chapter.streamStartSeconds
+      : 0,
+    anchorIndex: chapter?.chunks[0]?.index ?? 0,
+  };
+}
+
+function buildStreamManifest(
+  chapters: PlaylistChapter[],
+  source: StreamSource | null,
+) {
+  return buildPlaylistManifest(
+    chapters,
+    source?.initSegmentUrl ?? null,
+    source?.audioEpoch ?? 0,
+  );
+}
+
+const EMPTY_PLAYLIST = {
+  chapters: [] as PlaylistChapter[],
+  streamSource: null,
   job: null,
   manifest: null,
-  chunks: [],
-  anchorIndex: 0,
-  anchorOffsetSeconds: 0,
+  chunks: [] as Chunk[],
   durationSeconds: 0,
-  streamRestartKey: 0,
+  anchorOffsetSeconds: 0,
+  anchorIndex: 0,
+  pendingSeekStreamSeconds: null,
   pendingSeekJobSeconds: null,
+};
+
+export const usePlayerStore = create<PlayerStore>((set) => ({
+  ...IDLE_OUTPUTS,
+  ...EMPTY_PLAYLIST,
+  streamRestartKey: 0,
   playIntent: false,
   lastSyncError: null,
 
-  openJob: (job) =>
+  setPlaylist: ({ chapters, source, currentJobId, playIntent }) =>
     set((state) => {
-      if (state.job?.id === job.id) {
-        // Same job (a reader remount): keep the stream and the playhead, only
-        // refresh metadata like terminal status and folder neighbours.
-        return { job };
-      }
-      // Opening the *first* job keeps any intent the user has already
-      // expressed (a click can land before the load effect flushes). Switching
-      // from one job to another deliberately starts paused.
+      const chained = chainChapters(chapters);
+      // Opening the *first* chapter keeps intent the listener already
+      // expressed (a click can land before the load effect flushes); replacing
+      // a playing stream starts paused unless the caller asks otherwise.
       const keepIntent = state.job === null ? state.playIntent : false;
       return {
-        job,
         ...IDLE_OUTPUTS,
-        manifest: null,
-        chunks: [],
-        anchorIndex: 0,
-        anchorOffsetSeconds: 0,
-        durationSeconds: 0,
+        ...describeChapter(chained, currentJobId ?? chained[0]?.jobId ?? null),
+        manifest: buildStreamManifest(chained, source),
+        chapters: chained,
+        streamSource: source,
         streamRestartKey: 0,
+        pendingSeekStreamSeconds: null,
         pendingSeekJobSeconds: null,
-        playIntent: keepIntent,
+        playIntent: playIntent ?? keepIntent,
         lastSyncError: null,
       };
     }),
 
-  setStream: ({ manifest, chunks, durationSeconds }) =>
+  appendChapter: (chapter) =>
     set((state) => {
-      if (
-        state.manifest === manifest &&
-        state.chunks === chunks &&
-        state.durationSeconds === durationSeconds
-      ) {
-        return state;
-      }
-      return { manifest, chunks, durationSeconds };
+      const next = chainChapters([...state.chapters, chapter]);
+      // The playhead keeps its chapter: appending must not disturb the stream.
+      return {
+        chapters: next,
+        manifest: buildStreamManifest(next, state.streamSource),
+      };
     }),
 
-  setAnchorIndex: (anchorIndex, anchorOffsetSeconds) =>
-    set((state) =>
-      state.anchorIndex === anchorIndex &&
-      state.anchorOffsetSeconds === anchorOffsetSeconds
-        ? state
-        : { anchorIndex, anchorOffsetSeconds },
-    ),
+  syncChapter: (chapter) =>
+    set((state) => {
+      const index = state.chapters.findIndex(
+        (entry) => entry.jobId === chapter.jobId,
+      );
+      if (index === -1) return state;
+      const chapters = [...state.chapters];
+      chapters[index] = chapter;
+      const chained = chainChapters(chapters);
+      return {
+        chapters: chained,
+        ...describeChapter(chained, state.job?.id ?? null),
+        manifest: buildStreamManifest(chained, state.streamSource),
+      };
+    }),
+
+  setCurrentChapter: (jobId) =>
+    set((state) => {
+      if (state.job?.id === jobId) return state;
+      // The stream is untouched: only the view moves.
+      return describeChapter(state.chapters, jobId);
+    }),
 
   restartStream: () =>
     set((state) => ({ streamRestartKey: state.streamRestartKey + 1 })),
 
-  requestSeek: (jobSeconds) => set({ pendingSeekJobSeconds: jobSeconds }),
+  requestSeek: (jobSeconds, streamSeconds) =>
+    set({
+      pendingSeekJobSeconds: jobSeconds,
+      pendingSeekStreamSeconds: streamSeconds,
+    }),
 
   seekApplied: () =>
     set((state) =>
+      state.pendingSeekStreamSeconds === null &&
       state.pendingSeekJobSeconds === null
         ? state
-        : { pendingSeekJobSeconds: null },
+        : { pendingSeekStreamSeconds: null, pendingSeekJobSeconds: null },
     ),
 
   setPlayIntent: (playIntent) =>

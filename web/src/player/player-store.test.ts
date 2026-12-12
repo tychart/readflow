@@ -1,112 +1,156 @@
 import { afterEach, describe, expect, it } from "vitest";
 
+import type { Chunk } from "../types/api";
 import { resetPlayerStore, usePlayerStore } from "./player-store";
+import type { PlaylistChapter } from "./playlist";
 
-const job = (id: string, title = id) => ({
-  id,
-  title,
-  isTerminal: false,
+function chunk(index: number): Chunk {
+  return {
+    index,
+    status: "written",
+    duration_seconds: 4,
+    start_seconds: index * 4,
+    plan_version: 1,
+    version: 0,
+    voice_id: "suzy",
+    segment_url: `/api/jobs/chunks/${index}`,
+    peaks_url: null,
+    deprecated: false,
+    reprocessing: false,
+    char_start: 0,
+    char_end: 0,
+  };
+}
+
+function chapter(
+  jobId: string,
+  overrides: Partial<PlaylistChapter> = {},
+): PlaylistChapter {
+  return {
+    jobId,
+    title: jobId,
+    isTerminal: true,
+    audioEpoch: 0,
+    folderId: null,
+    nextJobId: null,
+    previousJobId: null,
+    audioStartSeconds: 0,
+    streamStartSeconds: 0,
+    chunks: [chunk(0), chunk(1)],
+    durationSeconds: 8,
+    ...overrides,
+  };
+}
+
+const source = {
+  initSegmentUrl: "/api/jobs/a/chunks/init",
+  mimeType: 'audio/mp4; codecs="mp4a.40.2"',
   audioEpoch: 0,
-  folderId: null,
-  nextJobId: null,
-  previousJobId: null,
-});
+};
 
 afterEach(() => resetPlayerStore());
 
-describe("player store", () => {
-  it("keeps the stream and playhead when the same job is reopened", () => {
+describe("playlist store", () => {
+  it("derives the current chapter view from the playlist", () => {
     const store = usePlayerStore.getState();
-    store.openJob(job("a"));
-    store.setStream({ manifest: null, chunks: [], durationSeconds: 40 });
-    store.setAnchorIndex(3, 12);
-    store.setPlayIntent(true);
-
-    store.openJob({ ...job("a"), title: "Renamed", isTerminal: true });
+    store.setPlaylist({ chapters: [chapter("a")], source });
 
     const next = usePlayerStore.getState();
-    expect(next.job?.title).toBe("Renamed");
-    expect(next.job?.isTerminal).toBe(true);
-    expect(next.anchorIndex).toBe(3);
-    expect(next.anchorOffsetSeconds).toBe(12);
-    expect(next.durationSeconds).toBe(40);
-    expect(next.playIntent).toBe(true);
+    expect(next.job?.id).toBe("a");
+    expect(next.durationSeconds).toBe(8);
+    expect(next.anchorOffsetSeconds).toBe(0);
+    expect(next.manifest?.chunks).toHaveLength(2);
   });
 
-  it("switching jobs starts paused with a fresh stream", () => {
-    const store = usePlayerStore.getState();
-    store.openJob(job("a"));
-    store.setStream({ manifest: null, chunks: [], durationSeconds: 40 });
-    store.setAnchorIndex(3, 12);
-    store.setPlayIntent(true);
+  it("a resumed chapter maps stream seconds onto its own timeline", () => {
+    usePlayerStore.getState().setPlaylist({
+      chapters: [chapter("a", { audioStartSeconds: 40 })],
+      source,
+    });
+    expect(usePlayerStore.getState().anchorOffsetSeconds).toBe(40);
+  });
 
-    store.openJob(job("b"));
+  it("appending a chapter extends the stream without disturbing the playhead", () => {
+    const store = usePlayerStore.getState();
+    store.setPlaylist({ chapters: [chapter("a")], source });
+    store.syncOutputs({ currentTimeSeconds: 3, isActuallyPlaying: true });
+
+    usePlayerStore.getState().appendChapter(chapter("b"));
+
+    const next = usePlayerStore.getState();
+    expect(next.chapters.map((entry) => entry.jobId)).toEqual(["a", "b"]);
+    // The chapter under the playhead is unchanged, and so is its clock.
+    expect(next.job?.id).toBe("a");
+    expect(next.currentTimeSeconds).toBe(3);
+    expect(next.manifest?.chunks).toHaveLength(4);
+    expect(next.durationSeconds).toBe(8);
+  });
+
+  it("moving the chapter cursor changes the view, not the stream", () => {
+    const store = usePlayerStore.getState();
+    store.setPlaylist({ chapters: [chapter("a")], source });
+    store.appendChapter(chapter("b"));
+    const streamBefore = usePlayerStore.getState().manifest;
+
+    usePlayerStore.getState().setCurrentChapter("b");
 
     const next = usePlayerStore.getState();
     expect(next.job?.id).toBe("b");
-    expect(next.anchorIndex).toBe(0);
-    expect(next.anchorOffsetSeconds).toBe(0);
-    expect(next.durationSeconds).toBe(0);
-    expect(next.playIntent).toBe(false);
-    expect(next.currentTimeSeconds).toBe(0);
+    expect(next.manifest).toBe(streamBefore);
+    // Chapter b starts 8s into the stream, so job time = stream time - 8.
+    expect(next.anchorOffsetSeconds).toBe(-8);
   });
 
-  it("keeps intent expressed before the first job finishes loading", () => {
+  it("syncing a chapter refreshes it in place", () => {
+    const store = usePlayerStore.getState();
+    store.setPlaylist({
+      chapters: [chapter("a", { nextJobId: null })],
+      source,
+    });
+    store.appendChapter(chapter("b"));
+
+    usePlayerStore
+      .getState()
+      .syncChapter(
+        chapter("b", { isTerminal: false, nextJobId: "c", chunks: [chunk(0)] }),
+      );
+
+    const next = usePlayerStore.getState();
+    expect(next.chapters[1].nextJobId).toBe("c");
+    expect(next.chapters[1].durationSeconds).toBe(4);
+    // Chapters shift when one grows: the stream is a concatenation.
+    expect(next.chapters[1].streamStartSeconds).toBe(8);
+  });
+
+  it("keeps intent expressed before the first chapter arrives", () => {
     usePlayerStore.getState().setPlayIntent(true);
-    usePlayerStore.getState().openJob(job("a"));
+    usePlayerStore.getState().setPlaylist({ chapters: [chapter("a")], source });
     expect(usePlayerStore.getState().playIntent).toBe(true);
   });
 
-  it("does not notify when the stream is unchanged", () => {
+  it("replacing a playing stream starts paused unless asked to play", () => {
     const store = usePlayerStore.getState();
-    store.openJob(job("a"));
-    const stream = { manifest: null, chunks: [], durationSeconds: 10 };
-    store.setStream(stream);
-    const before = usePlayerStore.getState();
-    store.setStream({ ...stream });
-    expect(usePlayerStore.getState()).toBe(before);
+    store.setPlaylist({ chapters: [chapter("a")], source, playIntent: true });
+    store.setPlaylist({ chapters: [chapter("b")], source });
+    expect(usePlayerStore.getState().playIntent).toBe(false);
+    expect(usePlayerStore.getState().job?.id).toBe("b");
   });
 
-  it("moves the anchor and its offset together", () => {
-    const store = usePlayerStore.getState();
-    store.openJob(job("a"));
-    store.setAnchorIndex(4, 48);
-    expect(usePlayerStore.getState().anchorIndex).toBe(4);
-    expect(usePlayerStore.getState().anchorOffsetSeconds).toBe(48);
-  });
-
-  it("clears a pending seek exactly once", () => {
-    const store = usePlayerStore.getState();
-    store.requestSeek(42);
-    expect(usePlayerStore.getState().pendingSeekJobSeconds).toBe(42);
-    store.seekApplied();
+  it("keeps the seek target in stream and chapter seconds together", () => {
+    const next = usePlayerStore.getState();
+    next.requestSeek(6, 6);
+    expect(usePlayerStore.getState().pendingSeekJobSeconds).toBe(6);
+    expect(usePlayerStore.getState().pendingSeekStreamSeconds).toBe(6);
+    usePlayerStore.getState().seekApplied();
+    expect(usePlayerStore.getState().pendingSeekStreamSeconds).toBeNull();
     expect(usePlayerStore.getState().pendingSeekJobSeconds).toBeNull();
-    const after = usePlayerStore.getState();
-    store.seekApplied();
-    expect(usePlayerStore.getState()).toBe(after);
   });
 
   it("mirrors player outputs without dropping unrelated ones", () => {
-    const store = usePlayerStore.getState();
-    store.syncOutputs({ currentTimeSeconds: 12, isActuallyPlaying: true });
-    store.syncOutputs({ isWaitingForData: true });
-    const state = usePlayerStore.getState();
-    expect(state.currentTimeSeconds).toBe(12);
-    expect(state.isActuallyPlaying).toBe(true);
-    expect(state.isWaitingForData).toBe(true);
-  });
-
-  it("resets to idle", () => {
-    const store = usePlayerStore.getState();
-    store.openJob(job("a"));
-    store.setPlayIntent(true);
-    store.syncOutputs({ currentTimeSeconds: 9 });
-
-    resetPlayerStore();
-
-    const state = usePlayerStore.getState();
-    expect(state.job).toBeNull();
-    expect(state.playIntent).toBe(false);
-    expect(state.currentTimeSeconds).toBe(0);
+    usePlayerStore.getState().syncOutputs({ isActuallyPlaying: true });
+    usePlayerStore.getState().syncOutputs({ currentTimeSeconds: 4 });
+    const next = usePlayerStore.getState();
+    expect(next.isActuallyPlaying).toBe(true);
+    expect(next.currentTimeSeconds).toBe(4);
   });
 });

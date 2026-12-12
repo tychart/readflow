@@ -1736,7 +1736,7 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
   await waitFor(() => expect(audio!.currentTime).toBeCloseTo(1, 5));
 });
 
-test("repeated skip-backs cross into earlier chunks instead of stopping at the anchor", async () => {
+test("jumping and skipping stay inside one continuous stream", async () => {
   const user = userEvent.setup();
   seedStore();
   const stream = installFakeStream();
@@ -1746,37 +1746,25 @@ test("repeated skip-backs cross into earlier chunks instead of stopping at the a
   await screen.findByText("Reader job");
   const openedStreams = stream.mediaSourceCount;
 
-  // Start listening three chunks in, so the stream begins at 12s: the audio
-  // before the anchor does not exist in this MSE stream at all.
-  await user.click(screen.getByTestId("chunk-3-jump"));
-  await waitFor(() => expect(stream.mediaSourceCount).toBe(openedStreams + 1));
-
   const audio = readerAudio(container);
-  const anchoredStreams = stream.mediaSourceCount;
 
-  // Five seconds into that stream (job position 17s). The next back-skip lands
-  // before the anchor, in chunk 1.
+  // A chunk jump inside the chapter is a seek on the same stream, not a reopen.
+  await user.click(screen.getByTestId("chunk-3-jump"));
+  await waitFor(() => expect(audio.currentTime).toBeCloseTo(12, 5));
+  expect(stream.mediaSourceCount).toBe(openedStreams);
+
+  // Skips move within that stream; neither crosses the chapter nor rebuilds.
   act(() => {
-    audio.currentTime = 5;
+    audio.currentTime = 12;
     audio.dispatchEvent(new Event("timeupdate"));
   });
+  await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+  await waitFor(() => expect(audio.currentTime).toBeCloseTo(2, 5));
 
   await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
-
-  // It reopened at chunk 1 and seeked 3s into it. Clamping the target to the
-  // anchor's start instead left the playhead there, where every further press
-  // was a no-op — the reported "can only go back one chunk" barrier.
-  await waitFor(() =>
-    expect(stream.mediaSourceCount).toBe(anchoredStreams + 1),
-  );
-  await waitFor(() => expect(audio.currentTime).toBeCloseTo(3, 5));
-
-  // And it keeps going: chunk 0, from the start.
-  await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
-  await waitFor(() =>
-    expect(stream.mediaSourceCount).toBe(anchoredStreams + 2),
-  );
   await waitFor(() => expect(audio.currentTime).toBeCloseTo(0, 5));
+
+  expect(stream.mediaSourceCount).toBe(openedStreams);
 });
 
 describe("chunk versioning & reprocessing", () => {

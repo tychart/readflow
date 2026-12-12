@@ -6,13 +6,13 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { usePlaybackBuffer } from "../hooks/usePlaybackBuffer";
 import type { JobManifest } from "../types/api";
 import {
+  chunkWindowAheadSeconds,
+  chunkWindowBehindSeconds,
   isSecondsBuffered,
   isSecondsEvicted,
-  needsWindowFill,
-  resolveAppendWindowEnd,
   resolveEvictionRange,
   type SecondsRange,
   STREAM_WINDOW_EMERGENCY_KEEP_BEHIND_SECONDS,
@@ -379,6 +379,8 @@ export function useMediaSourcePlayer({
   // an independent record of whether this stream really entered playback so a
   // pause at the natural end cannot be mistaken for a paused seek.
   const wasPlayingRef = useRef(false);
+  /** The listener's chunk-count windows (device-local settings). */
+  const playbackBuffer = usePlaybackBuffer();
   const playbackRateRef = useRef(DEFAULT_PLAYBACK_RATE);
   // Latest stream-primed / buffered state, updated *synchronously* wherever
   // the stream lifecycle changes it. State values are stale within the same
@@ -745,9 +747,18 @@ export function useMediaSourcePlayer({
     ) {
       return false;
     }
+    const playhead = audio.currentTime ?? 0;
+    // The helper returns the *boundary* to keep back to; the range resolver
+    // works in margins, so convert once, here.
+    const keepFromSeconds = chunkWindowBehindSeconds(
+      manifest?.chunks ?? [],
+      playhead,
+      playbackBuffer.behindChunks,
+    );
     const range = resolveEvictionRange(
       getBufferedStart(audio),
-      audio.currentTime ?? 0,
+      playhead,
+      Math.max(0, playhead - keepFromSeconds),
     );
     if (!range) {
       return false;
@@ -759,7 +770,7 @@ export function useMediaSourcePlayer({
     } finally {
       processingQueueRef.current = false;
     }
-  }, []);
+  }, [manifest, playbackBuffer.behindChunks]);
 
   /**
    * Last-resort recovery from a buffer-quota error: drop everything except the
@@ -893,21 +904,21 @@ export function useMediaSourcePlayer({
     }
     const audio = audioRef.current;
     const playheadSeconds = audio?.currentTime ?? 0;
-    if (
-      !needsWindowFill({
-        playheadSeconds,
-        bufferedUntilSeconds: getBufferedEnd(audio),
-        pendingSeekSeconds: pendingSeekSecondsRef.current,
-      })
-    ) {
-      return;
-    }
-
-    const windowEndSeconds = resolveAppendWindowEnd({
-      playheadSeconds,
-      pendingSeekSeconds: pendingSeekSecondsRef.current,
-    });
     const chunks = manifest.chunks;
+    // The window is the listener's chunk count, measured from the playhead.
+    // There is no separate "worth topping up?" test: the append cursor is
+    // monotonic, so this loop does nothing while the cursor is past the window,
+    // and it never appends beyond it.
+    const windowEndSeconds = Math.max(
+      chunkWindowAheadSeconds(
+        chunks,
+        playheadSeconds,
+        playbackBuffer.aheadChunks,
+      ),
+      pendingSeekSecondsRef.current === null
+        ? 0
+        : pendingSeekSecondsRef.current + 0.05,
+    );
     let cursor = windowCursorRef.current;
     for (; cursor < chunks.length; cursor += 1) {
       const chunk = chunks[cursor];
@@ -937,7 +948,7 @@ export function useMediaSourcePlayer({
     }
     appendQueueRef.current.sort((left, right) => left.index - right.index);
     void processQueue();
-  }, [manifest, processQueue, streamKey]);
+  }, [manifest, playbackBuffer.aheadChunks, processQueue, streamKey]);
 
   const runWindowMaintenance = useCallback(() => {
     fillAppendWindow();

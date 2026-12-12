@@ -1,18 +1,17 @@
-import {
-  chunkIndexAtSeconds,
-  chunkStartSeconds,
-  skipTargetSeconds,
-} from "../features/reader/reader-model";
+import { chunkStartSeconds } from "../features/reader/reader-model";
 import { api } from "../lib/api";
 import {
   playerIsSecondsBehindRetainedAudio,
-  playerIsSecondsLoaded,
   playerPause,
   playerRequestGesture,
-  playerSeekToSeconds,
-  playerSeekWithinBuffered,
   usePlayerStore,
 } from "./player-store";
+import {
+  chapterAtStreamSeconds,
+  chapterByJobId,
+  jobSecondsForStreamSeconds,
+  streamSecondsForJobSeconds,
+} from "./playlist";
 
 /**
  * Transport commands that act on **the chapter the player has open**.
@@ -56,27 +55,33 @@ export function pausePlaybackIntent(): void {
 /**
  * Seek inside the open chapter by job-timeline seconds.
  *
- * The stream begins at the playback anchor, so a target in an earlier chunk (or
- * behind the retained window, or before the stream is primed) cannot be reached
- * in-stream: the anchor moves and the stream reopens there. The anchor and its
- * offset are always written together.
+ * The stream is one continuous timeline across chapters, so this maps the
+ * chapter position onto stream seconds, moves the chapter cursor if the target
+ * lands in another appended chapter, and only reopens the stream when the
+ * audio has been evicted (a user action, never a chapter boundary).
  */
 export function seekToJobSeconds(jobSeconds: number): void {
   const state = usePlayerStore.getState();
-  const { chunks } = state;
-  if (chunks.length === 0) return;
+  const current = currentChapter();
+  if (!current) return;
 
-  const target = Math.max(0, jobSeconds);
-  const nextAnchor = chunkIndexAtSeconds(chunks, target);
-  const nextOffset = chunkStartSeconds(chunks, nextAnchor);
-  const streamTarget = Math.max(0, target - nextOffset);
+  // A chapter's timeline is its own: clamp into the audio this chapter
+  // contributes to the stream.
+  const target = Math.max(
+    current.audioStartSeconds,
+    Math.min(jobSeconds, current.audioStartSeconds + current.durationSeconds),
+  );
+  const streamSeconds = streamSecondsForJobSeconds(current, target);
+  const chapter =
+    chapterAtStreamSeconds(state.chapters, streamSeconds) ?? current;
 
-  const sameAnchor = nextAnchor === state.anchorIndex;
-  state.setAnchorIndex(nextAnchor, nextOffset);
-  state.requestSeek(target);
-  // Same anchor with audio that is not loaded: reopening is the only way there
-  // (MSE in sequence mode cannot seek back into evicted audio).
-  if (sameAnchor && !playerIsSecondsLoaded(streamTarget)) {
+  if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
+  state.requestSeek(
+    jobSecondsForStreamSeconds(chapter, streamSeconds),
+    streamSeconds,
+  );
+  // Same stream, audio evicted behind the retained window: reopen it.
+  if (playerIsSecondsBehindRetainedAudio(streamSeconds)) {
     state.restartStream();
   }
   activateIfPlaying();
@@ -88,40 +93,41 @@ export function seekToChunk(chunkIndex: number): void {
   seekToJobSeconds(chunkStartSeconds(chunks, chunkIndex));
 }
 
+function currentChapter() {
+  const state = usePlayerStore.getState();
+  return (
+    chapterByJobId(state.chapters, state.job?.id ?? null) ?? state.chapters[0]
+  );
+}
+
 /**
  * Relative seek for the ±10s buttons, the arrow keys, J/L, the mini-player and
  * the lock screen.
  *
- * `skipTargetSeconds` clamps the forward side to the rendered audio (landing on
- * the last playable position lets the player show its waiting state instead of
- * seeking into silence) and reports a **negative** stream target when the
- * position is before the anchor, which means "audio in an earlier chunk".
+ * Clamped to the chapter the listener is in: jumping into the next chapter is
+ * what continuous playback (or the next-chapter control) is for, and a skip
+ * that silently crosses a boundary is exactly the kind of surprise this whole
+ * stream model exists to remove.
  */
 export function skipPlaybackBy(deltaSeconds: number): void {
   const state = usePlayerStore.getState();
-  if (state.renderedDurationSeconds <= 0) return;
-  const targetStreamSeconds = skipTargetSeconds(
-    state.currentTimeSeconds,
-    deltaSeconds,
-    state.renderedDurationSeconds,
-  );
+  const current = currentChapter();
+  if (!current) return;
 
-  const reachableInStream =
-    targetStreamSeconds >= 0 &&
-    state.isStreamPrimed &&
-    !playerIsSecondsBehindRetainedAudio(targetStreamSeconds);
-  if (!reachableInStream) {
-    seekToJobSeconds(
-      Math.max(0, targetStreamSeconds + state.anchorOffsetSeconds),
-    );
-    return;
-  }
-  if (playerSeekWithinBuffered(targetStreamSeconds) !== null) {
-    activateIfPlaying();
-    return;
-  }
-  // Ahead of the buffered end: clamp into what is loaded and let the appending
-  // window catch up.
-  playerSeekToSeconds(targetStreamSeconds);
+  const targetStream = Math.max(
+    current.streamStartSeconds,
+    Math.min(
+      state.currentTimeSeconds + deltaSeconds,
+      current.streamStartSeconds + current.durationSeconds,
+    ),
+  );
+  // Deliberately stays in *this* chapter, including at its very end, so a skip
+  // never moves the chapter cursor (the next chapter starts there, but that is
+  // continuous playback's job, not a button's).
+  state.requestSeek(
+    jobSecondsForStreamSeconds(current, targetStream),
+    targetStream,
+  );
+  if (playerIsSecondsBehindRetainedAudio(targetStream)) state.restartStream();
   activateIfPlaying();
 }

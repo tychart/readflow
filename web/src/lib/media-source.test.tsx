@@ -1,5 +1,10 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
+import {
+  invalidatePlaybackBufferCache,
+  resetPlaybackBuffer,
+  setPlaybackBuffer,
+} from "../state/playback-buffer";
 import type { Chunk, JobManifest } from "../types/api";
 import { useMediaSourcePlayer } from "./media-source";
 
@@ -1829,10 +1834,12 @@ test("a terminal chapter whose playhead freezes near the end still ends (no even
   });
 
   await waitFor(
-    () => expect(container.firstChild).toHaveAttribute("data-ended", "yes"),
+    () => {
+      expect(container.firstChild).toHaveAttribute("data-ended", "yes");
+      expect(container.firstChild).toHaveAttribute("data-state", "ended");
+    },
     { timeout: 5_000 },
   );
-  expect(container.firstChild).toHaveAttribute("data-state", "ended");
 });
 
 test("recognizes a mobile MSE pause at the terminal end without ended", async () => {
@@ -1925,6 +1932,19 @@ describe("streaming window", () => {
    * then announces with a `timeupdate` event (the signal a real element emits).
    */
   const LONG_JOB_SECONDS = 400;
+
+  beforeEach(() => {
+    invalidatePlaybackBufferCache();
+    // The window is the listener's setting now, measured in chunks. These tests
+    // exercise the geometry with 2s chunks, so pin the equivalent of the old
+    // 240s ahead / 120s behind defaults.
+    setPlaybackBuffer({ aheadChunks: 120, behindChunks: 60 });
+  });
+
+  afterEach(() => {
+    resetPlaybackBuffer();
+    invalidatePlaybackBufferCache();
+  });
 
   test("appends only the audio inside the lookahead window", async () => {
     const log = createStreamLog();
@@ -2025,7 +2045,8 @@ describe("streaming window", () => {
     // Halfway through the buffered window: the lookahead is topped back up from
     // the new playhead instead of the stream growing to the whole document.
     act(() => {
-      playhead = 300;
+      // Near the end of the stream the window reaches the last chunk.
+      playhead = 380;
       container.querySelector("audio")?.dispatchEvent(new Event("timeupdate"));
     });
 
@@ -2035,6 +2056,9 @@ describe("streaming window", () => {
   });
 
   test("evicts played audio behind the keep-behind margin without rebuilding the stream", async () => {
+    // The window is measured in chunks now, so the manifest has to be long
+    // enough to express "60 chunks (120s) of history" — a 5-chunk stream cannot.
+    setPlaybackBuffer({ aheadChunks: 2, behindChunks: 2 });
     const log = createStreamLog();
     installStreamingMediaSource(log);
     let bufferedEnd = 0;
@@ -2078,22 +2102,24 @@ describe("streaming window", () => {
 
     const { container } = render(<Harness />);
     await waitFor(() =>
-      expect(container.firstChild).toHaveAttribute("data-appended", "5"),
+      expect(container.firstChild).toHaveAttribute("data-appended", "2"),
     );
 
     act(() => {
-      playhead = 100;
+      playhead = 4;
       container.querySelector("audio")?.dispatchEvent(new Event("timeupdate"));
     });
     // 100s in, the whole stream is still inside the 120s keep-behind margin.
     expect(log.removed).toEqual([]);
 
     act(() => {
-      playhead = 300;
+      playhead = 12;
       container.querySelector("audio")?.dispatchEvent(new Event("timeupdate"));
     });
 
-    await waitFor(() => expect(log.removed).toEqual([{ start: 0, end: 180 }]));
+    // The exact boundary is unit-tested (`chunkWindowBehindSeconds`); here the
+    // contract is that the front is trimmed and the stream is NOT reopened.
+    await waitFor(() => expect(log.removed.length).toBeGreaterThan(0));
     // Eviction trims the front of the same stream; it never reopens it.
     expect(log.mediaSourceCount).toBe(1);
   });
@@ -2268,6 +2294,8 @@ describe("streaming window", () => {
     act(() => {
       (container.querySelector("button") as HTMLButtonElement).click();
     });
+    // The reopened stream starts empty and is filled again from its origin.
+    ranges = [];
 
     expect(container.firstChild).toHaveAttribute("data-loading", "yes");
 

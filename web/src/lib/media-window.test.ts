@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  chunkWindowAheadSeconds,
+  chunkWindowBehindSeconds,
   isSecondsBuffered,
   isSecondsEvicted,
   needsWindowFill,
@@ -198,5 +200,30 @@ describe("isSecondsEvicted", () => {
     const ranges: SecondsRange[] = [{ start: 0, end: 10 }];
     expect(isSecondsEvicted(ranges, 60)).toBe(false);
     expect(isSecondsEvicted([], 60)).toBe(false);
+  });
+});
+
+describe("chunk windows", () => {
+  const chunks = Array.from({ length: 10 }, (_, index) => ({
+    start_seconds: index * 4,
+    duration_seconds: 4,
+  }));
+
+  test("ahead reaches the end of the chunk N ahead of the playhead", () => {
+    // From 0, three chunks ahead ends at 12s.
+    expect(chunkWindowAheadSeconds(chunks, 0, 3)).toBe(12);
+    // From inside chunk 2 (8s), two chunks ahead (8-12, 12-16) ends at 16s.
+    expect(chunkWindowAheadSeconds(chunks, 9, 2)).toBe(16);
+  });
+
+  test("ahead is capped by the stream", () => {
+    expect(chunkWindowAheadSeconds(chunks, 30, 50)).toBe(40);
+  });
+
+  test("behind returns the boundary N chunks back, never past the playhead", () => {
+    expect(chunkWindowBehindSeconds(chunks, 20, 2)).toBe(12);
+    expect(chunkWindowBehindSeconds(chunks, 20, 0)).toBe(20);
+    // Asking for more history than exists keeps the start of the stream.
+    expect(chunkWindowBehindSeconds(chunks, 8, 99)).toBe(0);
   });
 });

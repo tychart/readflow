@@ -41,6 +41,7 @@ export const STREAM_WINDOW_SEEK_LOOKAHEAD_SECONDS = 1;
 export const STREAM_WINDOW_EMERGENCY_KEEP_BEHIND_SECONDS = 10;
 /** Sub-second slack so float noise never triggers a pointless append/removal. */
 export const STREAM_WINDOW_EPSILON_SECONDS = 0.05;
+const EPSILON_SECONDS = STREAM_WINDOW_EPSILON_SECONDS;
 
 export interface SecondsRange {
   start: number;
@@ -52,6 +53,55 @@ export interface WindowFillInput {
   bufferedUntilSeconds: number;
   /** Stream-normalized target of a seek that has not been applied yet. */
   pendingSeekSeconds: number | null;
+  /** Override for the lookahead (the listener's chunk-count setting). */
+  aheadSeconds?: number;
+  /** How far below the lookahead a refill starts (defaults to the constant). */
+  refillSeconds?: number;
+}
+
+/**
+ * How far ahead of the playhead to keep audio, expressed in the unit the
+ * listener configures: **chunks**. The result is the end of the chunk that is
+ * `aheadChunks` past the playhead, so a setting of 20 means twenty chunks are
+ * queued, whatever their individual lengths.
+ */
+export function chunkWindowAheadSeconds(
+  chunks: Array<{ start_seconds: number; duration_seconds: number }>,
+  playheadSeconds: number,
+  aheadChunks: number,
+): number {
+  const from = Math.max(0, playheadSeconds);
+  const upcoming = chunks
+    .filter(
+      (chunk) =>
+        chunk.start_seconds + chunk.duration_seconds > from + EPSILON_SECONDS,
+    )
+    .sort((left, right) => left.start_seconds - right.start_seconds)
+    .slice(0, Math.max(0, aheadChunks));
+  const last = upcoming.at(-1);
+  if (!last) return from;
+  return Math.max(from, last.start_seconds + last.duration_seconds);
+}
+
+/**
+ * How far behind the playhead to keep audio, in chunks: the start of the chunk
+ * `behindChunks` before the playhead. Zero means "drop everything already
+ * played".
+ */
+export function chunkWindowBehindSeconds(
+  chunks: Array<{ start_seconds: number; duration_seconds: number }>,
+  playheadSeconds: number,
+  behindChunks: number,
+): number {
+  const at = Math.max(0, playheadSeconds);
+  const played = chunks
+    .filter((chunk) => chunk.start_seconds < at)
+    .sort((left, right) => left.start_seconds - right.start_seconds);
+  if (played.length === 0) return 0;
+  const keep = Math.max(0, Math.min(behindChunks, played.length));
+  const boundary = played[played.length - keep];
+  const behind = boundary ? boundary.start_seconds : at;
+  return Math.max(0, Math.min(behind, at));
 }
 
 /**
@@ -62,8 +112,12 @@ export interface WindowFillInput {
 export function resolveAppendWindowEnd({
   playheadSeconds,
   pendingSeekSeconds,
-}: Pick<WindowFillInput, "playheadSeconds" | "pendingSeekSeconds">): number {
-  const aheadEnd = Math.max(0, playheadSeconds) + STREAM_WINDOW_AHEAD_SECONDS;
+  aheadSeconds = STREAM_WINDOW_AHEAD_SECONDS,
+}: Pick<
+  WindowFillInput,
+  "playheadSeconds" | "pendingSeekSeconds" | "aheadSeconds"
+>): number {
+  const aheadEnd = Math.max(0, playheadSeconds) + aheadSeconds;
   if (pendingSeekSeconds === null) {
     return aheadEnd;
   }
@@ -82,6 +136,8 @@ export function needsWindowFill({
   playheadSeconds,
   bufferedUntilSeconds,
   pendingSeekSeconds,
+  aheadSeconds = STREAM_WINDOW_AHEAD_SECONDS,
+  refillSeconds,
 }: WindowFillInput): boolean {
   if (
     pendingSeekSeconds !== null &&
@@ -90,9 +146,8 @@ export function needsWindowFill({
     return true;
   }
   const remainingAhead = bufferedUntilSeconds - Math.max(0, playheadSeconds);
-  return (
-    remainingAhead < STREAM_WINDOW_AHEAD_SECONDS - STREAM_WINDOW_REFILL_SECONDS
-  );
+  const refill = refillSeconds ?? STREAM_WINDOW_REFILL_SECONDS;
+  return remainingAhead < aheadSeconds - refill;
 }
 
 /**

@@ -28,6 +28,7 @@ import { isAtJobEnd } from "../../player/auto-advance";
 import { loadJobIntoPlayer } from "../../player/load";
 import { useNowPlaying } from "../../player/now-playing";
 import { setViewedJobId, usePlayerStore } from "../../player/player-store";
+import { createChapter } from "../../player/playlist";
 import {
   pausePlaybackIntent,
   resumePlayback,
@@ -58,7 +59,6 @@ import { RenderingStallBanner } from "./RenderingStallBanner";
 import { RenderToEndButton } from "./RenderToEndButton";
 import {
   buildManifestFromPatch,
-  buildStreamManifest,
   chunkStartSeconds,
   deriveActiveChunkProgress,
   deriveActiveChunks,
@@ -149,9 +149,6 @@ export function ReaderPage() {
     : null;
 
   const setPlayIntent = usePlayerStore((state) => state.setPlayIntent);
-  const setPlaybackAnchorIndex = usePlayerStore(
-    (state) => state.setAnchorIndex,
-  );
   const [lastRefreshAt, setLastRefreshAt] = useState<number | null>(null);
   const [lastRefreshReason, setLastRefreshReason] = useState("initial");
 
@@ -166,7 +163,6 @@ export function ReaderPage() {
     number | null
   >(null);
   const [reprocessError, setReprocessError] = useState<string | null>(null);
-  const setSeekOverride = usePlayerStore((state) => state.requestSeek);
 
   // ── Responsive chrome ───────────────────────────────────
   // The first render derives from `window.innerWidth` because jsdom reports
@@ -242,19 +238,6 @@ export function ReaderPage() {
     [job?.active_chunk_version, knownChunks],
   );
 
-  useEffect(() => {
-    // The anchor belongs to the player's document, not to this page.
-    if (!isPlaybackJob) return;
-    if (knownChunks.length === 0) {
-      if (playbackAnchorIndex !== 0) setPlaybackAnchorIndex(0, 0);
-      return;
-    }
-    if (!knownChunks.some((c) => c.index === playbackAnchorIndex)) {
-      const index = knownChunks[0]?.index ?? 0;
-      setPlaybackAnchorIndex(index, chunkStartSeconds(knownChunks, index));
-    }
-  }, [isPlaybackJob, knownChunks, playbackAnchorIndex, setPlaybackAnchorIndex]);
-
   const activeChunks = useMemo(
     () => deriveActiveChunks(knownChunks, activeVersions),
     [knownChunks, activeVersions],
@@ -271,12 +254,8 @@ export function ReaderPage() {
     [knownChunks, activeChunks, activeVersions, playbackAnchorIndex],
   );
 
-  const {
-    contiguousReadyChunks,
-    expectedNextChunkIndex,
-    downloadableChunks,
-    knownDurationSeconds,
-  } = playbackModel;
+  const { contiguousReadyChunks, expectedNextChunkIndex, downloadableChunks } =
+    playbackModel;
 
   // A job whose model isn't the resident one is waiting behind another model's
   // queue (a model swap is a full GPU reload). Show that proactively instead
@@ -315,41 +294,41 @@ export function ReaderPage() {
     });
   }, [job, jobId, manifest]);
 
-  // Keep the loaded job's *metadata* fresh while it plays. The player's
-  // end-of-job and auto-advance rules read `isTerminal` and `nextJobId` from
-  // it, and a job becomes terminal while it is loaded. `openJob` for the same
-  // id keeps the stream untouched and only refreshes these fields.
+  // Keep the *current chapter* of the stream in step with this document while
+  // it plays: chunks arrive while you listen, and a job becomes terminal. The
+  // stream itself is the provider's (a playlist of chapters), so this only ever
+  // refreshes the entry the playhead is in — it can never disturb the audio.
   useEffect(() => {
     if (!job || job.id !== jobId || !isPlaybackJob) return;
-    usePlayerStore.getState().openJob({
-      id: job.id,
-      title: job.title,
-      isTerminal: isJobTerminal,
-      audioEpoch: job.audio_epoch,
-      folderId: job.folder_id ?? null,
-      nextJobId: job.next_job_id ?? null,
-      previousJobId: job.previous_job_id ?? null,
-    });
-  }, [isJobTerminal, isPlaybackJob, job, jobId]);
-
-  // Keep the open stream in step with the document while the scheduler writes
-  // more chunks. Gated on `isPlaybackJob`: this is the only writer of the
-  // stream's manifest, so it must never push another chapter's audio into it.
-  useEffect(() => {
-    if (!isPlaybackJob) return;
-    // The anchor is not part of this: `setAnchorIndex` is its only writer, and
-    // the reader's duration/anchor math is not what the player maps seeks with.
-    usePlayerStore.getState().setStream({
-      manifest: buildStreamManifest(manifest, contiguousReadyChunks),
-      chunks: activeChunks,
-      durationSeconds: knownDurationSeconds,
-    });
+    if (!manifest) return;
+    usePlayerStore.getState().syncChapter(
+      createChapter({
+        job: {
+          id: job.id,
+          title: job.title,
+          isTerminal: isJobTerminal,
+          audioEpoch: job.audio_epoch,
+          folderId: job.folder_id ?? null,
+          nextJobId: job.next_job_id ?? null,
+          previousJobId: job.previous_job_id ?? null,
+        },
+        // The chapter's whole timeline, not just its playable run: the player
+        // appends only chunks with audio, and the timeline keeps showing the
+        // document's gaps and unrendered tail.
+        chunks: activeChunks.filter(
+          (chunk) => chunk.index >= playbackAnchorIndex,
+        ),
+        audioStartSeconds: chunkStartSeconds(activeChunks, playbackAnchorIndex),
+      }),
+    );
   }, [
     activeChunks,
-    contiguousReadyChunks,
+    isJobTerminal,
     isPlaybackJob,
-    knownDurationSeconds,
+    job,
+    jobId,
     manifest,
+    playbackAnchorIndex,
   ]);
 
   // A different job starts at the top of the page. Without this the browser
@@ -1104,16 +1083,16 @@ export function ReaderPage() {
         rerenderWritten,
       );
       if (rerenderWritten && isPlaybackJob) {
-        // Every chunk was invalidated so the old take is gone. Reset the local
-        // playback state to match: the bumped audio epoch tears the MSE stream
-        // down, and these are the reader-side equivalents (no autoplay into an
-        // empty stream, playhead back at the start). Only for the document the
-        // player actually has open — another chapter's stream is not touched by
-        // a re-render here.
+        // Every chunk was invalidated, so the old audio is gone and the
+        // chapter's epoch changed. Rebuild the stream from this chapter (paused
+        // at its start) rather than leaving the player holding a superseded
+        // take; another chapter's stream is never touched by this.
         setPlayIntent(false);
         pausePlaybackIntent();
-        setSeekOverride(null);
-        setPlaybackAnchorIndex(0, 0);
+        void loadJobIntoPlayer(job.id, {
+          autoplay: false,
+          positionSeconds: 0,
+        });
       }
       applyJobPatch(nextJob);
       setError(null);

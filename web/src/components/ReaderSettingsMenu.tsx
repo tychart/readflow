@@ -4,10 +4,15 @@ import { Link } from "react-router-dom";
 
 import { PlaybackSpeedControl } from "../features/reader/PlaybackSpeedControl";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
+import { usePlaybackBuffer } from "../hooks/usePlaybackBuffer";
 import { PLAYBACK_SHORTCUT_GUIDE } from "../hooks/usePlaybackShortcuts";
 import { useSheetDismissGesture } from "../hooks/useSheetDismissGesture";
 import { buildId } from "../lib/build-info";
 import { sheetBackdropOpacity } from "../lib/sheet-gesture";
+import {
+  PLAYBACK_BUFFER_LIMITS,
+  setPlaybackBuffer,
+} from "../state/playback-buffer";
 import type {
   ConveyorWindowSize,
   MotionMode,
@@ -43,6 +48,57 @@ interface ToggleRowProps {
   description?: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
+}
+
+/**
+ * A clamped chunk-count field for the streaming window.
+ *
+ * Native number input on purpose: the page-wide playback shortcuts leave form
+ * controls alone, so the arrows and typing behave normally here.
+ */
+function NumberField({
+  id,
+  label,
+  description,
+  value,
+  limits,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  description: string;
+  value: number;
+  limits: { min: number; max: number };
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <label
+          className="text-xs font-medium text-[var(--ink-primary)]"
+          htmlFor={id}
+        >
+          {label}
+        </label>
+        <p
+          className="text-[11px] text-[var(--ink-secondary)]"
+          id={`${id}-description`}
+        >
+          {description}
+        </p>
+      </div>
+      <input
+        aria-describedby={`${id}-description`}
+        className="w-16 shrink-0 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-1 text-right font-mono text-xs tabular-nums text-[var(--ink-primary)]"
+        id={id}
+        max={limits.max}
+        min={limits.min}
+        onChange={(event) => onChange(Number(event.target.value))}
+        type="number"
+        value={value}
+      />
+    </div>
+  );
 }
 
 function ToggleRow({
@@ -148,6 +204,12 @@ export function ReaderSettingsMenu({
   showConveyorControls,
 }: ReaderSettingsMenuProps) {
   const [open, setOpen] = useState(false);
+  const buffer = usePlaybackBuffer();
+  const onBufferChange = useCallback(
+    (patch: Partial<{ aheadChunks: number; behindChunks: number }>) =>
+      setPlaybackBuffer(patch),
+    [],
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -345,6 +407,31 @@ export function ReaderSettingsMenu({
             </div>
           ))}
         </dl>
+      </section>
+
+      <section className="space-y-2">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+          Audio buffer
+        </p>
+        {/* How much audio the player keeps in memory, in chunks around the
+            playhead: ahead is also the chapter hand-off preload, behind is what
+            makes a skip back instant. Device-local, like the speed. */}
+        <NumberField
+          description="Chunks fetched and queued ahead of the playhead."
+          id={`${panelId}-buffer-ahead`}
+          label="Ahead"
+          limits={PLAYBACK_BUFFER_LIMITS.aheadChunks}
+          onChange={(aheadChunks) => onBufferChange({ aheadChunks })}
+          value={buffer.aheadChunks}
+        />
+        <NumberField
+          description="Played chunks kept behind the playhead for skips back."
+          id={`${panelId}-buffer-behind`}
+          label="Behind"
+          limits={PLAYBACK_BUFFER_LIMITS.behindChunks}
+          onChange={(behindChunks) => onBufferChange({ behindChunks })}
+          value={buffer.behindChunks}
+        />
       </section>
 
       <button

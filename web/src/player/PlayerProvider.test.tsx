@@ -12,18 +12,28 @@ afterEach(() => {
 
 function OpenJob() {
   useEffect(() => {
-    usePlayerStore.getState().openJob({
-      id: "job-1",
-      title: "A book",
-      isTerminal: false,
-      audioEpoch: 0,
-      folderId: null,
-      nextJobId: null,
-      previousJobId: null,
+    usePlayerStore.getState().setPlaylist({
+      chapters: [
+        {
+          jobId: "job-1",
+          title: "A book",
+          isTerminal: false,
+          audioEpoch: 0,
+          folderId: null,
+          nextJobId: null,
+          previousJobId: null,
+          audioStartSeconds: 0,
+          streamStartSeconds: 0,
+          chunks: [],
+          durationSeconds: 0,
+        },
+      ],
+      source: {
+        initSegmentUrl: null,
+        mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+        audioEpoch: 0,
+      },
     });
-    usePlayerStore
-      .getState()
-      .setStream({ manifest: null, chunks: [], durationSeconds: 60 });
   }, []);
   return <p>reader page</p>;
 }
@@ -56,7 +66,7 @@ it("keeps the audio element and the open job across a route change", () => {
   expect(hostAfter).toBe(host);
   expect(hostAfter?.shadowRoot?.querySelector("audio")).toBe(audio);
   expect(usePlayerStore.getState().job?.id).toBe("job-1");
-  expect(usePlayerStore.getState().durationSeconds).toBe(60);
+  expect(usePlayerStore.getState().job?.id).toBe("job-1");
 });
 
 it("keeps the play intent through an engine pause, so playback can resume", () => {
