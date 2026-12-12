@@ -155,6 +155,12 @@ request does run them, which is the point at which the work is ready for review.
 what triggers the full pipeline), or when they ask for the push.
 - At the end of a work session the user may want everything pushed; ask or wait for
 their signal rather than doing it per change.
+- **Delete a branch once it is merged.** When the user asks for the work to land:
+fast-forward `main`, push it (that deliberate action is what triggers CI), then
+delete the merged branch locally and on the remote (`git push origin --delete
+<branch>`), and prune any other branch whose commits are already contained in
+`main`. The user explicitly asked for this so the workspace stays clean. Never
+delete an *unmerged* experiment without asking first.
 
 This overrides any general "commit and push" habit (including the `git-commit`
 skill's final `git push` step): in this repo, commit freely and push deliberately.
