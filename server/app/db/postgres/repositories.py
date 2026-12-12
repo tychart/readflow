@@ -16,6 +16,7 @@ progress rules live in the services).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, cast
 
@@ -27,6 +28,7 @@ from app.db import schema
 from app.db.models import Session, User
 from app.db.postgres.mapping import (
     ChunkKey,
+    changed_chunk_fields,
     changed_chunks,
     chunk_from_row,
     chunk_row,
@@ -51,6 +53,9 @@ from app.library.models import Folder, JobProgress, TrashEntry
 
 def _rows(result: Any) -> list[Mapping[str, Any]]:
     return list(result.mappings())
+
+
+logger = logging.getLogger(__name__)
 
 
 class PostgresUserRepository:
@@ -287,7 +292,19 @@ class PostgresJobRepository:
             # the in-memory adapter raises KeyError here and the contract says
             # both must behave the same way.
             raise KeyError(f"Cannot save unknown job '{job_id}'")
-        updates, inserts = changed_chunks(self._snapshots.get(job.id, {}), job.chunks)
+        snapshots = self._snapshots.get(job.id, {})
+        updates, inserts = changed_chunks(snapshots, job.chunks)
+        if len(updates) > 25:
+            # Rewriting most of a job's chunks is either a deliberate mass change
+            # (voice, take switch) or a diff bug; either way the fields belong in
+            # the log, because this used to happen silently.
+            logger.info(
+                "Bulk chunk write for job %s: %d of %d chunks (fields: %s)",
+                job.id,
+                len(updates),
+                len(job.chunks),
+                ", ".join(sorted(changed_chunk_fields(snapshots, updates))) or "unknown",
+            )
         if updates:
             for chunk in updates:
                 key = (

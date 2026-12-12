@@ -11,7 +11,11 @@ from __future__ import annotations
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from app.db.postgres.mapping import changed_chunks, chunk_snapshots
+from app.db.postgres.mapping import (
+    changed_chunk_fields,
+    changed_chunks,
+    chunk_snapshots,
+)
 from app.jobs.models import ChunkStatus
 from tests.unit.library_helpers import build_chunk
 
@@ -88,3 +92,35 @@ def test_each_take_of_one_index_is_its_own_row(versions: list[int]) -> None:
     updates, inserts = changed_chunks(snapshots, chunks)
     assert updates == []
     assert inserts == []
+
+
+def test_a_timestamp_only_change_is_not_a_write() -> None:
+    """`updated_at` is bookkeeping, not state.
+
+    It used to be part of the diff, so any path that moved a chunk's timestamp
+    without changing it rewrote the row — a restart turned that into a burst of
+    UPDATEs across every planned chunk in the database.
+    """
+    chunks = [build_chunk("job-1", index) for index in range(3)]
+    snapshots = chunk_snapshots(chunks)
+
+    for chunk in chunks:
+        chunk.updated_at = chunk.updated_at + 60.0
+
+    updates, inserts = changed_chunks(snapshots, chunks)
+
+    assert updates == []
+    assert inserts == []
+    assert changed_chunk_fields(snapshots, chunks) == set()
+
+
+def test_a_real_change_still_reports_its_field() -> None:
+    chunks = [build_chunk("job-1", index) for index in range(2)]
+    snapshots = chunk_snapshots(chunks)
+    chunks[0].status = ChunkStatus.RENDERING
+    chunks[0].updated_at = chunks[0].updated_at + 5.0
+
+    updates, _ = changed_chunks(snapshots, chunks)
+
+    assert [chunk.index for chunk in updates] == [0]
+    assert changed_chunk_fields(snapshots, updates) == {"status"}

@@ -52,7 +52,12 @@ CHUNK_MUTABLE_FIELDS: tuple[str, ...] = (
     "deprecated",
     "reprocessing",
     "attempts",
-    "updated_at",
+    # `updated_at` is deliberately NOT here. It is bookkeeping, not state: a
+    # row whose real fields are unchanged must not be rewritten just because a
+    # timestamp moved (a load/save round trip, an in-flight pin, a re-read).
+    # Including it turned a restart into a burst of UPDATEs over every planned
+    # chunk in the database while nothing about those chunks had changed. The
+    # column is still written whenever one of the fields above does change.
 )
 
 JOB_COLUMNS: tuple[str, ...] = (
@@ -398,6 +403,27 @@ def chunk_snapshot(chunk: ChunkRecord) -> tuple[Any, ...]:
 
 def chunk_snapshots(chunks: Sequence[ChunkRecord]) -> dict[ChunkKey, tuple[Any, ...]]:
     return {ChunkKey(chunk.index, chunk.version): chunk_snapshot(chunk) for chunk in chunks}
+
+
+def changed_chunk_fields(
+    snapshots: Mapping[ChunkKey, tuple[Any, ...]], chunks: Sequence[ChunkRecord]
+) -> set[str]:
+    """Which mutable fields moved, for diagnostics.
+
+    The diff decides *whether* a row is written; this answers *what* changed when
+    a write is unexpected (a restart rewriting every planned chunk used to be
+    invisible).
+    """
+    fields: set[str] = set()
+    for chunk in chunks:
+        previous = snapshots.get(ChunkKey(chunk.index, chunk.version))
+        if previous is None:
+            continue
+        current = chunk_snapshot(chunk)
+        for name, before, after in zip(CHUNK_MUTABLE_FIELDS, previous, current, strict=True):
+            if before != after:
+                fields.add(name)
+    return fields
 
 
 def changed_chunks(
