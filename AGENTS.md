@@ -1466,6 +1466,22 @@ play/pause state is preserved and a paused reader is never activated.
 `SKIP_STEP_SECONDS`. Skips clamp to `renderedDurationSeconds` via the pure
 `skipTargetSeconds`, so skipping past the end lands on the last playable position
 and lets the player enter its waiting state instead of seeking into silence.
+- **A back-skip is not bounded by the playback anchor.** `skipTargetSeconds`
+returns a **negative** stream target, which means “audio in an earlier chunk”,
+not “impossible position”: the MSE stream *starts* at the anchor, so
+`handleSkip` sends anything `< 0` (or behind the retained window, or in a stream
+that has not primed) through `handleSeekToChunk`, which re-anchors on
+`chunkIndexAtSeconds(activeChunks, timelineTarget)` and reopens the stream
+there. Clamping that target to 0 instead made the playhead stop at the anchor's
+first frame, where every further press was a no-op — the reported “I can only go
+back one chunk on mobile” barrier. Do not restore the lower clamp in
+`skipTargetSeconds` or reintroduce a `Math.max(0, …)` before the reachability
+check; `ReaderPage.test.tsx` → “repeated skip-backs cross into earlier chunks
+instead of stopping at the anchor” pins it (it asserts a stream *reopen*).
+- The mini-player (`web/src/player/MiniPlayer.tsx`) still clamps its own skip to
+the stream start; its buttons are `hidden sm:flex`, so it is only reachable on
+wide screens. Lifting “seek, reopening the stream when the target precedes the
+anchor” into the player store is the right long-term home for both.
 - **page-wide keyboard shortcuts** (`usePlaybackShortcuts`), attached to `window`
 by design: the reader should never require clicking the controls first. The map is
 `Space`/`K` toggle, `←/→` ±10s, `Shift+←/→` ±5s, `↑/↓` ±30s, `J`/`L` ±10s.
@@ -3773,6 +3789,18 @@ Smart-follow round:
    jump needed 11 × 1.6s smooth hops versus 2 × ~50ms instant steps, and the
    instant step also resolves the `content-visibility` estimates faster.
    `MAX_FOLLOW_STEPS` bounds a layout that never settles.
+
+Skip-back round:
+
+1. **A back-skip can cross the playback anchor.** `skipTargetSeconds` no longer
+   clamps its lower bound, so a target before the stream's first frame is
+   reported as negative and `handleSkip` resolves it by re-anchoring on the
+   containing chunk and reopening the stream. Before this, the clamp put the
+   playhead at the anchor's start, where every further press was a no-op: the
+   listener could go back exactly one chunk and then hit a wall.
+2. The fake MSE stack in `ReaderPage.test.tsx` became `installFakeStream()`, so
+   a test can count stream rebuilds and move the buffered window; the new
+   regression test asserts a reopen rather than a clamp for repeated presses.
 
 ## Agent Workflow Checklist
 

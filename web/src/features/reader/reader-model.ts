@@ -334,20 +334,24 @@ export function deriveActiveChunkProgress(
 }
 
 /**
- * Clamp a relative skip into the playable range. Skipping past the end of the
- * rendered stream lands on the last playable position, which is what puts the
- * player into its waiting state instead of seeking into audio that does not
- * exist yet.
+ * Relative skip target in **stream** seconds (0 = the playback anchor).
+ *
+ * The upper bound stops at the end of the rendered audio, which lands on the
+ * last playable position and lets the player enter its waiting state instead of
+ * seeking into silence.
+ *
+ * The result may be **negative**: the MSE stream begins at the playback anchor,
+ * so a target below zero is real audio in an *earlier chunk*, not an impossible
+ * position. The reader resolves it by reopening the stream at the chunk that
+ * contains it, which is why this must not be clamped to 0 here — clamping did
+ * exactly that, and every further back-skip became a no-op.
  */
 export function skipTargetSeconds(
   currentSeconds: number,
   deltaSeconds: number,
   renderedDurationSeconds: number,
 ): number {
-  return Math.min(
-    Math.max(0, currentSeconds + deltaSeconds),
-    renderedDurationSeconds,
-  );
+  return Math.min(currentSeconds + deltaSeconds, renderedDurationSeconds);
 }
 
 /**

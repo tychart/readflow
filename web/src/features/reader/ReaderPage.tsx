@@ -994,23 +994,29 @@ export function ReaderPage() {
       deltaSeconds,
       renderedDurationSeconds,
     );
-    if (playerSeekWithinBuffered(targetStreamSeconds) !== null) return;
-    if (
+    // The stream is anchored at `anchorOffset`, so a negative stream target is
+    // real audio in an earlier chunk. Clamping it to the anchor's start is what
+    // made back-skipping stop dead after one chunk.
+    const timelineTarget = Math.max(0, targetStreamSeconds + anchorOffset);
+
+    const isReachableInStream =
+      targetStreamSeconds >= 0 &&
       isStreamPrimed &&
-      !playerIsSecondsBehindRetainedAudio(targetStreamSeconds)
-    ) {
-      // Ahead of the buffered end: clamp into what is loaded and let the
-      // appending window catch up (the player enters its waiting state).
-      playerSeekToSeconds(targetStreamSeconds);
+      !playerIsSecondsBehindRetainedAudio(targetStreamSeconds);
+    if (!isReachableInStream) {
+      // Position math runs over the whole timeline (including any gap chunks),
+      // so the resolved anchor matches what the timeline itself would seek to.
+      void handleSeekToChunk(
+        chunkIndexAtSeconds(activeChunks, timelineTarget),
+        timelineTarget,
+      );
       return;
     }
-    const timelineTarget = targetStreamSeconds + anchorOffset;
-    // Position math runs over the whole timeline (including any gap chunks), so
-    // the resolved anchor matches what the timeline itself would seek to.
-    void handleSeekToChunk(
-      chunkIndexAtSeconds(activeChunks, timelineTarget),
-      timelineTarget,
-    );
+
+    if (playerSeekWithinBuffered(targetStreamSeconds) !== null) return;
+    // Ahead of the buffered end: clamp into what is loaded and let the
+    // appending window catch up (the player enters its waiting state).
+    playerSeekToSeconds(targetStreamSeconds);
   };
 
   // Page-wide playback keys: the reader should not require clicking the

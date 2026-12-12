@@ -1608,14 +1608,17 @@ test("the ±10s buttons seek within the rendered stream", async () => {
   expect(audio!.currentTime).toBeCloseTo(0, 5);
 });
 
-test("a skip back into evicted audio reopens the stream instead of clamping", async () => {
-  const user = userEvent.setup();
-  seedStore();
+/**
+ * A real-enough MSE stack for skip tests.
+ *
+ * `mediaSourceCount` is how many streams have existed: the player builds one
+ * `MediaSource` per stream, so an increase is the assertion that a skip
+ * *reopened* the stream at another chunk instead of being clamped. `buffered` is
+ * a single range the test can move, standing in for the player's sliding window.
+ */
+function installFakeStream() {
+  const stream = { mediaSourceCount: 0, bufferedStart: 0, bufferedEnd: 60 };
 
-  // A real-enough MSE stack: the reader only reopens the stream when the target
-  // is no longer loaded, so counting MediaSource instances is the assertion that
-  // a rebuild happened rather than a clamp.
-  let mediaSourceCount = 0;
   class TestSourceBuffer extends EventTarget {
     public updating = false;
     public mode: AppendMode = "segments";
@@ -1636,12 +1639,13 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
       });
     }
   }
+
   class TestMediaSource extends EventTarget {
     public readyState = "closed";
 
     constructor() {
       super();
-      mediaSourceCount += 1;
+      stream.mediaSourceCount += 1;
       queueMicrotask(() => {
         this.readyState = "open";
         this.dispatchEvent(new Event("sourceopen"));
@@ -1652,17 +1656,15 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
       return new TestSourceBuffer() as unknown as SourceBuffer;
     }
   }
+
   Object.defineProperty(window, "MediaSource", {
     writable: true,
     value: TestMediaSource,
   });
-
-  // Buffered audio the test can move: 3 chunks of 4s = 12s.
-  let bufferedStart = 0;
-  let bufferedEnd = 0;
   Object.defineProperty(HTMLMediaElement.prototype, "buffered", {
     configurable: true,
     get() {
+      const { bufferedStart, bufferedEnd } = stream;
       return {
         length: bufferedEnd > 0 ? 1 : 0,
         start: () => bufferedStart,
@@ -1670,6 +1672,15 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
       };
     },
   });
+
+  return stream;
+}
+
+test("a skip back into evicted audio reopens the stream instead of clamping", async () => {
+  const user = userEvent.setup();
+  seedStore();
+  const stream = installFakeStream();
+  stream.bufferedEnd = 0;
 
   const chunks = buildTextChunks(3);
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -1684,16 +1695,16 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
       return { ok: true, json: async () => buildManifestFromChunks(chunks) };
     }
     if (url.endsWith("/init")) {
-      bufferedStart = 0;
-      bufferedEnd = 0.5;
+      stream.bufferedStart = 0;
+      stream.bufferedEnd = 0.5;
       return {
         ok: true,
         arrayBuffer: async () => new Uint8Array([255]).buffer,
       };
     }
     const index = Number(url.split("/").at(-1));
-    bufferedStart = 0;
-    bufferedEnd = (index + 1) * 4;
+    stream.bufferedStart = 0;
+    stream.bufferedEnd = (index + 1) * 4;
     return {
       ok: true,
       arrayBuffer: async () => new Uint8Array([index]).buffer,
@@ -1704,14 +1715,14 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
   await screen.findByText("Reader job");
 
   const audio = readerAudio(document.body);
-  await waitFor(() => expect(mediaSourceCount).toBe(1));
-  await waitFor(() => expect(bufferedEnd).toBe(12));
+  await waitFor(() => expect(stream.mediaSourceCount).toBe(1));
+  await waitFor(() => expect(stream.bufferedEnd).toBe(12));
 
   // The listener played deep into the document, so the player evicted everything
   // before 10s — MSE in sequence mode cannot seek back into it.
   act(() => {
     audio!.currentTime = 11;
-    bufferedStart = 10;
+    stream.bufferedStart = 10;
     audio!.dispatchEvent(new Event("timeupdate"));
   });
 
@@ -1719,8 +1730,51 @@ test("a skip back into evicted audio reopens the stream instead of clamping", as
 
   // Reopened, not clamped: the 1s target was outside the retained window, so the
   // stream is rebuilt from the chunk that contains it.
-  await waitFor(() => expect(mediaSourceCount).toBe(2));
+  await waitFor(() => expect(stream.mediaSourceCount).toBe(2));
   await waitFor(() => expect(audio!.currentTime).toBeCloseTo(1, 5));
+});
+
+test("repeated skip-backs cross into earlier chunks instead of stopping at the anchor", async () => {
+  const user = userEvent.setup();
+  seedStore();
+  const stream = installFakeStream();
+  mockReaderFetch(buildTextChunks(5));
+
+  const { container } = renderReader();
+  await screen.findByText("Reader job");
+  const openedStreams = stream.mediaSourceCount;
+
+  // Start listening three chunks in, so the stream begins at 12s: the audio
+  // before the anchor does not exist in this MSE stream at all.
+  await user.click(screen.getByTestId("chunk-3-jump"));
+  await waitFor(() => expect(stream.mediaSourceCount).toBe(openedStreams + 1));
+
+  const audio = readerAudio(container);
+  const anchoredStreams = stream.mediaSourceCount;
+
+  // Five seconds into that stream (job position 17s). The next back-skip lands
+  // before the anchor, in chunk 1.
+  act(() => {
+    audio.currentTime = 5;
+    audio.dispatchEvent(new Event("timeupdate"));
+  });
+
+  await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+
+  // It reopened at chunk 1 and seeked 3s into it. Clamping the target to the
+  // anchor's start instead left the playhead there, where every further press
+  // was a no-op — the reported "can only go back one chunk" barrier.
+  await waitFor(() =>
+    expect(stream.mediaSourceCount).toBe(anchoredStreams + 1),
+  );
+  await waitFor(() => expect(audio.currentTime).toBeCloseTo(3, 5));
+
+  // And it keeps going: chunk 0, from the start.
+  await user.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+  await waitFor(() =>
+    expect(stream.mediaSourceCount).toBe(anchoredStreams + 2),
+  );
+  await waitFor(() => expect(audio.currentTime).toBeCloseTo(0, 5));
 });
 
 describe("chunk versioning & reprocessing", () => {

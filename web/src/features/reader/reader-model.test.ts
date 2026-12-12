@@ -352,8 +352,11 @@ describe("skipTargetSeconds", () => {
     expect(skipTargetSeconds(30, -10, 100)).toBe(20);
   });
 
-  test("never seeks before the start", () => {
-    expect(skipTargetSeconds(4, -10, 100)).toBe(0);
+  test("reports a target before the playback anchor as negative", () => {
+    // The stream starts at the anchor, so 4s - 10s is audio in an earlier
+    // chunk. Clamping it to 0 was the "can only skip back one chunk" bug: the
+    // reader seeks to the anchor's start, where every further press is a no-op.
+    expect(skipTargetSeconds(4, -10, 100)).toBe(-6);
   });
 
   test("stops at the end of the rendered range instead of seeking into silence", () => {
