@@ -1805,6 +1805,68 @@ test("library moves a selected job into another folder", async ({ page }) => {
   });
 });
 
+test("moving a job to the trash asks for confirmation first", async ({
+  page,
+}) => {
+  const deletes: unknown[] = [];
+  await page.route("**/api/library", async (route) => {
+    await route.fulfill({
+      json: {
+        folders: [
+          {
+            id: "books",
+            name: "Books",
+            parent_id: null,
+            position: 0,
+            job_count: 1,
+            folder_count: 0,
+            progress_fraction: 0.5,
+          },
+        ],
+        jobs: [libraryJob("a", "Alpha", "books", 0)],
+        trash_count: 0,
+      },
+    });
+  });
+  await page.route("**/api/library/delete", async (route) => {
+    deletes.push(route.request().postDataJSON());
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto("/library/books");
+  const row = page.getByText("Alpha").locator("xpath=ancestor::li[1]");
+  await row.getByRole("button", { name: "Row actions" }).click();
+  await page.getByRole("button", { name: "Move to trash" }).click();
+
+  // A real modal: named dialog, backdrop above the page, copy naming the item.
+  const dialog = page.getByRole("dialog", { name: "Move to trash?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("“Alpha” moves to Trash");
+  await expect(page.getByTestId("dialog-backdrop")).toHaveCSS(
+    "backdrop-filter",
+    /blur/,
+  );
+  expect(deletes).toHaveLength(0);
+
+  // Cancelling leaves the row and sends nothing.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Alpha")).toBeVisible();
+  expect(deletes).toHaveLength(0);
+
+  // Confirming sends the same request the row menu used to send directly.
+  await row.getByRole("button", { name: "Row actions" }).click();
+  await page.getByRole("button", { name: "Move to trash" }).click();
+  await page
+    .getByRole("dialog", { name: "Move to trash?" })
+    .getByRole("button", { name: "Move to trash" })
+    .click();
+  await expect
+    .poll(() => deletes.length, { timeout: 2_000 })
+    .toBeGreaterThan(0);
+  expect(deletes.at(0)).toEqual({ items: [{ kind: "job", id: "a" }] });
+});
+
 // NOTE: chapter hand-off is no longer a route change. The player streams a
 // playlist and moves a chapter cursor across it (`web/src/player/playlist.ts`,
 // `stream.ts`), which is exercised by the unit tests: a browser without AAC

@@ -17,6 +17,7 @@ import {
   reorderIds,
   selectionItems,
   toggleSelection,
+  trashConfirmation,
 } from "./library-model";
 
 const folder = (
@@ -181,5 +182,66 @@ describe("labels", () => {
     expect(progressPercent(progress)).toBe(40);
     expect(readStateLabel(progress)).toBe("40%");
     expect(readStateLabel({ ...progress, progress: null })).toBe("unread");
+  });
+});
+
+describe("trash confirmation", () => {
+  it("names a single job and says it can be restored", () => {
+    const copy = trashConfirmation(
+      { kind: "items", items: [{ kind: "job", id: "b1" }] },
+      snapshot(),
+    );
+
+    expect(copy.title).toBe("Move to trash?");
+    expect(copy.confirmLabel).toBe("Move to trash");
+    expect(copy.description).toContain("“Dune”");
+    expect(copy.description).toContain("restore");
+  });
+
+  it("says a folder takes its jobs with it", () => {
+    const copy = trashConfirmation(
+      { kind: "items", items: [{ kind: "folder", id: "books" }] },
+      snapshot(),
+    );
+
+    expect(copy.title).toBe("Move folder and jobs to trash?");
+    expect(copy.description).toContain("“Books” and every job inside it");
+  });
+
+  it("counts a mixed selection instead of listing it", () => {
+    const copy = trashConfirmation(
+      {
+        kind: "items",
+        items: [
+          { kind: "folder", id: "books" },
+          { kind: "folder", id: "notes" },
+          { kind: "job", id: "r1" },
+        ],
+      },
+      snapshot(),
+    );
+
+    expect(copy.description).toContain("2 folders and 1 job");
+    expect(copy.description).toContain("everything inside the folders");
+  });
+
+  it("describes folder-only deletion as moving jobs up, not deleting them", () => {
+    const copy = trashConfirmation(
+      { kind: "folder-only", folderId: "books" },
+      snapshot(),
+    );
+
+    expect(copy.title).toBe("Delete folder only?");
+    expect(copy.confirmLabel).toBe("Delete folder");
+    expect(copy.description).toContain("move up one level");
+    expect(copy.description).toContain("“Books”");
+  });
+
+  it("falls back gracefully when the item is no longer in the snapshot", () => {
+    const copy = trashConfirmation(
+      { kind: "items", items: [{ kind: "job", id: "gone" }] },
+      snapshot(),
+    );
+    expect(copy.description).toContain("“This job”");
   });
 });

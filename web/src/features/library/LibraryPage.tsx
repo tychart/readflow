@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { useAppBootstrap } from "../../hooks/useAppBootstrap";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { api } from "../../lib/api";
@@ -21,7 +22,9 @@ import {
   folderPath,
   type LibraryFilter,
   rangeSelection,
+  type TrashRequest,
   toggleSelection,
+  trashConfirmation,
 } from "./library-model";
 import type { LibraryRowActions } from "./library-types";
 
@@ -48,6 +51,9 @@ export function LibraryPage() {
   const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
   const [filter, setFilter] = useState<LibraryFilter>(DEFAULT_FILTER);
   const [dialog, setDialog] = useState<DialogState>(null);
+  // The pending "move to Trash" request, shown as a confirmation before the
+  // call: a misclicked row menu used to defer a whole subtree in one tap.
+  const [trashRequest, setTrashRequest] = useState<TrashRequest | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -210,13 +216,9 @@ export function LibraryPage() {
         items,
         excluded: excludedTargets(snapshot, items),
       }),
-    deleteItems: (items) =>
-      void run(() => api.deleteLibraryItems(items), "Moved to trash"),
+    deleteItems: (items) => setTrashRequest({ kind: "items", items }),
     deleteFolderOnly: (folder) =>
-      void run(
-        () => api.deleteFolderOnly(folder.id),
-        "Folder removed; its jobs moved up",
-      ),
+      setTrashRequest({ kind: "folder-only", folderId: folder.id }),
     markRead: (items, read) =>
       void run(
         () => api.markLibraryRead(items, read),
@@ -273,6 +275,34 @@ export function LibraryPage() {
     () => (snapshot ? buildSelectionItems(snapshot, selection) : []),
     [selection, snapshot],
   );
+
+  const trashCopy = useMemo(
+    () =>
+      snapshot && trashRequest
+        ? trashConfirmation(trashRequest, snapshot)
+        : null,
+    [snapshot, trashRequest],
+  );
+
+  /** Close the confirmation first, so a failed call cannot re-arm the dialog. */
+  const confirmTrash = () => {
+    const request = trashRequest;
+    setTrashRequest(null);
+    if (!request) return;
+    if (request.kind === "folder-only") {
+      void run(
+        () => api.deleteFolderOnly(request.folderId),
+        "Folder removed; its jobs moved up",
+      );
+      return;
+    }
+    // A folder selection covers its jobs server-side, so the confirmation counts
+    // only the refs that were actually selected.
+    void run(
+      () => api.deleteLibraryItems(request.items),
+      "Moved to trash",
+    ).then(() => clearSelection());
+  };
 
   if (loading) {
     return (
@@ -446,9 +476,9 @@ export function LibraryPage() {
           filter={filter}
           folderId={currentFolderId}
           onBulkDelete={() => {
-            const items = selectionItems;
-            clearSelection();
-            void run(() => api.deleteLibraryItems(items), "Moved to trash");
+            if (selectionItems.length > 0) {
+              setTrashRequest({ kind: "items", items: selectionItems });
+            }
           }}
           onBulkMove={() =>
             setDialog({
@@ -505,7 +535,37 @@ export function LibraryPage() {
       ) : null}
 
       {dialogNode}
+
+      {trashRequest && trashCopy ? (
+        <ConfirmDialog
+          confirmLabel={trashCopy.confirmLabel}
+          description={trashCopy.description}
+          icon={<TrashIcon />}
+          onCancel={() => setTrashRequest(null)}
+          onConfirm={confirmTrash}
+          title={trashCopy.title}
+          tone="danger"
+        />
+      ) : null}
     </div>
+  );
+}
+
+/** Trash can used by the confirmation header; decorative only. */
+function TrashIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="h-4 w-4"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.7"
+      viewBox="0 0 24 24"
+    >
+      <path d="M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+    </svg>
   );
 }
 

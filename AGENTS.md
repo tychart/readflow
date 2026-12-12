@@ -733,7 +733,8 @@ pure logic and thin components:
   the Trash entry. On phones it renders inside a drawer.
 - `LibraryPane.tsx` / `LibraryRow.tsx` — breadcrumb, toolbar, search, ordered
   rows and the bulk bar. Row actions live in a `⋮` menu whose destructive item
-  is last; deletion goes to the trash (which is the undo).
+  is last; deletion goes to the trash (which is the undo) and **always asks
+  first** (see “Trash confirmation” below).
 - `LibraryDialogs.tsx` — create/rename prompt, destination picker, and the job
   creation modal (reuses `features/jobs/JobCreateForm`).
 - `TrashPage.tsx` — restore/purge, with a confirm only for permanent deletion.
@@ -758,6 +759,15 @@ Rules:
   folder. Root rows still have their own Play action.
 - Library mutations are followed by a snapshot refetch; `library_changed` is an
   invalidation signal, not a payload.
+- **Trash confirmation.** Every action that moves something to Trash — a job,
+  a folder subtree, a folder-only delete, or the bulk bar — goes through one
+  `trashRequest` state and `ConfirmDialog` (`tone="danger"`). The row menu used
+  to defer a whole subtree in one tap. The copy is pure and unit-tested:
+  `trashConfirmation(request, snapshot)` in `library-model.ts` names a single
+  item, counts a mixed selection, and always states that a folder takes its jobs
+  with it and that the Trash is reversible. The request is cleared **before**
+  the API call so a failure cannot re-arm the dialog, and the bulk selection is
+  cleared only after a confirmed delete.
 - The library only opens the WebSocket while a job is rendering/playing, so the
   idle connection state stays honest.
 
@@ -3243,7 +3253,7 @@ Library page (`/`, `/library/:folderId`):
   folder; "New folder" and row rename use a small prompt dialog
 - **Organize** mode: checkboxes, select-all, drag-to-reorder within the folder,
   a bulk bar (Move… / Read / Unread / Delete) and a Move dialog for moving
-  across folders
+  across folders. Delete asks for confirmation; Move does not need to.
 - search across folders and jobs plus All / Unread / In progress / Read filters
 - Play folder resumes at the first job that is not read and opens the reader
   with `?play=1` (the reader starts playback once)
@@ -3788,6 +3798,18 @@ Shared-dialog round:
    replaced writing `Number(value)` through to the store on every keystroke,
    where an empty string became `0` and got clamped to the minimum (the "it
    always keeps one digit" bug).
+
+Trash-confirmation round:
+
+1. **Moving things to Trash asks first**, through the shared `ConfirmDialog`:
+   row menu (job / folder + jobs / folder only) and the organize-mode bulk
+   Delete. The copy comes from `trashConfirmation()` in `library-model.ts`:
+   single items are named, selections are counted, and a folder always says its
+   jobs come along.
+2. **`ConfirmDialog` gained `tone` (danger = red confirm + red header badge) and
+   an optional `icon`**, so destructive confirms read as destructive without
+   every caller restyling a button. The Trash page's permanent delete uses the
+   same tone.
 
 Playback-speed round:
 

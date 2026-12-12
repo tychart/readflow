@@ -35,8 +35,10 @@ export interface DialogProps {
   title: string;
   /** One line under the heading explaining the dialog. */
   description?: ReactNode;
-  /** Decorative header glyph, rendered inside an amber badge. */
+  /** Decorative header glyph, rendered inside a badge. */
   icon?: ReactNode;
+  /** Accent for the icon badge. `danger` tints it red for destructive actions. */
+  tone?: "primary" | "danger";
   /** Width cap (default `md`). */
   size?: DialogSize;
   /** Focused on open. Defaults to the panel itself. */
@@ -78,6 +80,7 @@ export function Dialog({
   title,
   description,
   icon,
+  tone = "primary",
   size = "md",
   initialFocusRef,
   returnFocusRef,
@@ -151,7 +154,11 @@ export function Dialog({
       {icon ? (
         <span
           aria-hidden="true"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--amber-soft)] text-[var(--amber)]"
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+            tone === "danger"
+              ? "bg-[var(--rose)]/10 text-[var(--rose)]"
+              : "bg-[var(--amber-soft)] text-[var(--amber)]"
+          }`}
         >
           {icon}
         </span>

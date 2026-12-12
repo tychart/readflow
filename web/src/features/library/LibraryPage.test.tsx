@@ -373,16 +373,36 @@ it("renames a job from its row menu", async () => {
   );
 });
 
-it("moves a job to the trash from its row menu", async () => {
+/** Open the row menu for a row and choose one of its actions. */
+async function rowAction(
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+  action: string,
+) {
+  const row = (await screen.findByText(title)).closest("li");
+  await user.click(
+    within(row as HTMLElement).getByRole("button", { name: "Row actions" }),
+  );
+  await user.click(screen.getByRole("button", { name: action }));
+}
+
+it("asks before moving a job to the trash", async () => {
   const { calls } = installApi();
   const user = userEvent.setup();
   renderLibrary("/library/books");
 
-  const row = (await screen.findByText("Dune")).closest("li");
-  await user.click(
-    within(row as HTMLElement).getByRole("button", { name: "Row actions" }),
+  await rowAction(user, "Dune", "Move to trash");
+
+  const dialog = await screen.findByRole("dialog", { name: "Move to trash?" });
+  expect(within(dialog).getByText(/“Dune” moves to Trash/)).toBeInTheDocument();
+  // Nothing is sent until the confirmation is accepted.
+  expect(calls.some((call) => call.url.endsWith("/api/library/delete"))).toBe(
+    false,
   );
-  await user.click(screen.getByRole("button", { name: "Move to trash" }));
+
+  await user.click(
+    within(dialog).getByRole("button", { name: "Move to trash" }),
+  );
 
   await waitFor(() => {
     const deleteCall = calls.find((call) =>
@@ -390,6 +410,86 @@ it("moves a job to the trash from its row menu", async () => {
     );
     expect(deleteCall?.body).toEqual({
       items: [{ kind: "job", id: "dune" }],
+    });
+  });
+});
+
+it("cancelling the trash confirmation leaves the job alone", async () => {
+  const { calls } = installApi();
+  const user = userEvent.setup();
+  renderLibrary("/library/books");
+
+  await rowAction(user, "Dune", "Move to trash");
+  await screen.findByRole("dialog", { name: "Move to trash?" });
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith("/api/library/delete"))).toBe(
+    false,
+  );
+  expect(screen.getByText("Dune")).toBeInTheDocument();
+});
+
+it("warns that deleting a folder only moves its jobs up", async () => {
+  const { calls } = installApi();
+  const user = userEvent.setup();
+  renderLibrary("/");
+
+  const pane = await screen.findByRole("region", { name: "Folder contents" });
+  const row = within(pane).getByText("Books").closest("li");
+  await user.click(
+    within(row as HTMLElement).getByRole("button", { name: "Row actions" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Delete folder only" }));
+
+  const dialog = await screen.findByRole("dialog", {
+    name: "Delete folder only?",
+  });
+  expect(dialog).toHaveTextContent("Its jobs move up one level");
+
+  await user.click(
+    within(dialog).getByRole("button", { name: "Delete folder" }),
+  );
+
+  await waitFor(() =>
+    expect(
+      calls.some((call) => call.url.endsWith("/api/folders/books/delete-only")),
+    ).toBe(true),
+  );
+});
+
+it("confirms a bulk move to the trash and counts the selection", async () => {
+  const { calls } = installApi();
+  const user = userEvent.setup();
+  renderLibrary("/library/books");
+
+  await user.click(await screen.findByRole("button", { name: "Organize" }));
+  const dune = (await screen.findByText("Dune")).closest("li");
+  const hyperion = screen.getByText("Hyperion").closest("li");
+  await user.click(
+    within(dune as HTMLElement).getByRole("button", { name: /Dune/ }),
+  );
+  await user.click(
+    within(hyperion as HTMLElement).getByRole("button", { name: /Hyperion/ }),
+  );
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Move to trash?" });
+  expect(dialog).toHaveTextContent("2 jobs will move to Trash");
+
+  await user.click(
+    within(dialog).getByRole("button", { name: "Move to trash" }),
+  );
+
+  await waitFor(() => {
+    const deleteCall = calls.find((call) =>
+      call.url.endsWith("/api/library/delete"),
+    );
+    expect(deleteCall?.body).toEqual({
+      items: [
+        { kind: "job", id: "dune" },
+        { kind: "job", id: "hyperion" },
+      ],
     });
   });
 });

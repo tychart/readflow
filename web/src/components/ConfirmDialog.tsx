@@ -7,6 +7,13 @@ interface ConfirmDialogProps {
   description: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
+  /**
+   * `danger` colors the confirm action (and the header glyph, when there is
+   * one) red. Use it for irreversible actions and for moving things to Trash.
+   */
+  tone?: "primary" | "danger";
+  /** Optional decorative glyph for the header. */
+  icon?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -26,6 +33,8 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   cancelLabel = "Cancel",
+  tone = "primary",
+  icon,
   onConfirm,
   onCancel,
   children,
@@ -44,7 +53,9 @@ export function ConfirmDialog({
             {cancelLabel}
           </button>
           <button
-            className="rounded-lg bg-[var(--amber)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110"
+            className={`rounded-lg px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 ${
+              tone === "danger" ? "bg-[var(--rose)]" : "bg-[var(--amber)]"
+            }`}
             onClick={onConfirm}
             type="button"
           >
@@ -52,11 +63,13 @@ export function ConfirmDialog({
           </button>
         </div>
       }
+      icon={icon}
       initialFocusRef={confirmRef}
       onClose={onCancel}
       open
       size="sm"
       title={title}
+      tone={tone}
     >
       <div className="text-sm leading-relaxed text-[var(--ink-secondary)]">
         {description}

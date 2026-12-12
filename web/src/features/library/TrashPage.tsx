@@ -214,6 +214,7 @@ export function TrashPage() {
             void run(() => api.purgeTrash(entryIds, empty));
           }}
           title={confirm.empty ? "Empty the trash?" : "Delete selected items?"}
+          tone="danger"
         />
       ) : null}
     </div>

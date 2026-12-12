@@ -248,3 +248,92 @@ export function readStateLabel(job: LibraryJob): string {
   if (status === "unread") return "unread";
   return `${progressPercent(job)}%`;
 }
+
+/* ── Trash confirmation ───────────────────────────────────── */
+
+/** What the library is about to move to Trash. */
+export type TrashRequest =
+  | { kind: "items"; items: LibraryItemRef[] }
+  | { kind: "folder-only"; folderId: string };
+
+export interface TrashConfirmation {
+  title: string;
+  description: string;
+  confirmLabel: string;
+}
+
+function countLabel(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function quoted(name: string | null | undefined, fallback: string): string {
+  return `“${name ?? fallback}”`;
+}
+
+/**
+ * Copy for the "move to Trash" confirmation.
+ *
+ * Trash is reversible, so the dialog explains what moves and where it can be
+ * restored from rather than warning about data loss. A single item is named; a
+ * selection is counted, because listing a dozen titles is not readable. A
+ * folder carries everything inside it, which is the part people misjudge, so it
+ * is always stated explicitly.
+ */
+export function trashConfirmation(
+  request: TrashRequest,
+  snapshot: LibrarySnapshot,
+): TrashConfirmation {
+  if (request.kind === "folder-only") {
+    const folder = snapshot.folders.find(
+      (item) => item.id === request.folderId,
+    );
+    return {
+      title: "Delete folder only?",
+      description: `${quoted(folder?.name, "This folder")} moves to Trash. Its jobs move up one level instead of being deleted, and you can restore the folder from Trash.`,
+      confirmLabel: "Delete folder",
+    };
+  }
+
+  const folderIds = request.items
+    .filter((item) => item.kind === "folder")
+    .map((item) => item.id);
+  const jobIds = request.items
+    .filter((item) => item.kind === "job")
+    .map((item) => item.id);
+
+  if (folderIds.length === 1 && jobIds.length === 0) {
+    const folder = snapshot.folders.find((item) => item.id === folderIds[0]);
+    return {
+      title: "Move folder and jobs to trash?",
+      description: `${quoted(folder?.name, "This folder")} and every job inside it move to Trash. You can restore the whole folder from Trash.`,
+      confirmLabel: "Move to trash",
+    };
+  }
+
+  if (folderIds.length === 0 && jobIds.length === 1) {
+    const job = snapshot.jobs.find((item) => item.id === jobIds[0]);
+    return {
+      title: "Move to trash?",
+      description: `${quoted(job?.title, "This job")} moves to Trash. You can restore it from Trash at any time.`,
+      confirmLabel: "Move to trash",
+    };
+  }
+
+  const parts: string[] = [];
+  if (folderIds.length > 0) {
+    parts.push(countLabel(folderIds.length, "folder", "folders"));
+  }
+  if (jobIds.length > 0) {
+    parts.push(countLabel(jobIds.length, "job", "jobs"));
+  }
+  const summary = parts.length > 0 ? parts.join(" and ") : "Nothing";
+
+  return {
+    title: "Move to trash?",
+    description:
+      folderIds.length > 0
+        ? `${summary} will move to Trash, together with everything inside the folders. You can restore them from Trash.`
+        : `${summary} will move to Trash. You can restore from Trash at any time.`,
+    confirmLabel: "Move to trash",
+  };
+}
