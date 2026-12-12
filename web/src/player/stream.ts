@@ -81,7 +81,8 @@ async function refreshChapterChunks(chapter: PlaylistChapter): Promise<void> {
   if (!manifest) return;
   // The listener may have moved on (or the store been reset) while this was in
   // flight; writing then would apply this chapter's chunks to another stream.
-  if (!chapterByJobId(usePlayerStore.getState().chapters, chapter.jobId)) return;
+  if (!chapterByJobId(usePlayerStore.getState().chapters, chapter.jobId))
+    return;
   const chunks = writtenRunFromManifest(manifest);
   if (chunks.length <= chapter.chunks.length) return;
   usePlayerStore.getState().syncChapter({
