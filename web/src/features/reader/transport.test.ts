@@ -42,8 +42,13 @@ describe("resolveShowSpinner", () => {
     expect(resolveShowSpinner({ ...IDLE, playIntent: true })).toBe(true);
   });
 
-  test("spins while buffering even with no pending play", () => {
-    expect(resolveShowSpinner({ ...IDLE, isWaitingForData: true })).toBe(true);
+  test("does not spin for producer stalls once playback is not wanted", () => {
+    // Pausing in the middle of a stall used to leave a spinning play button
+    // until the listener pressed it again.
+    expect(resolveShowSpinner({ ...IDLE, isWaitingForData: true })).toBe(false);
+    expect(
+      resolveShowSpinner({ ...IDLE, isWaitingForData: true, playIntent: true }),
+    ).toBe(true);
   });
 
   test("does not spin when idle, playing, or blocked", () => {

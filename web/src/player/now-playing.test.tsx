@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-
+import { deriveActiveChunkProgress } from "../features/reader/reader-model";
 import type { Chunk } from "../types/api";
 import { useNowPlaying } from "./now-playing";
 import { resetPlayerStore, usePlayerStore } from "./player-store";
@@ -106,6 +106,29 @@ describe("useNowPlaying", () => {
     // nothing at all).
     expect(result.current.timelineSeconds).toBeCloseTo(25, 5);
     expect(result.current.timelineRenderedSeconds).toBeCloseTo(40, 5);
+  });
+
+  test("the spoken chunk is found with timeline seconds, not stream seconds", () => {
+    openTwoChapters();
+    // Chapter two of a two-chapter stream, 10s in (stream 50s).
+    act(() => {
+      usePlayerStore.getState().syncOutputs({ currentTimeSeconds: 50 });
+      usePlayerStore.getState().setCurrentChapter("job-2");
+    });
+    const now = renderHook(() => useNowPlaying()).result.current;
+    const chapterChunks = now.chunks;
+
+    // Chapter two's slots accumulate from its own first chunk, so 10s in is its
+    // third chunk. The raw stream time (50s) is past the end of the chapter —
+    // which is what made the highlight go missing / trail a whole chapter.
+    const spoken = deriveActiveChunkProgress(
+      chapterChunks,
+      now.timelineSeconds,
+    );
+    expect(spoken.activeChunkIndex).toBe(2);
+    expect(
+      deriveActiveChunkProgress(chapterChunks, 50).activeChunkIndex,
+    ).toBeNull();
   });
 
   test("re-anchors the range when the chapter cursor moves", () => {

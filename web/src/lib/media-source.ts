@@ -1157,6 +1157,11 @@ export function useMediaSourcePlayer({
     };
     const handlePause = () => {
       setIsActuallyPlaying(false);
+      // "Waiting for data" describes a producer the listener is waiting on.
+      // After a pause there is nobody waiting, and leaving it set kept the
+      // status pill on "Buffering…" (and the button spinning) until the next
+      // play press.
+      setIsWaitingForData(false);
       // A mobile engine pauses the element at the end of an MSE stream instead
       // of firing `ended` (desktop Firefox fires `ended`, which is why the two
       // could disagree). Decide it *here*, from the values as they are right

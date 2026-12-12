@@ -488,14 +488,18 @@ export function ReaderPage() {
   const activeProgress = useMemo(
     () =>
       isPlaybackJob
-        ? deriveActiveChunkProgress(contiguousReadyChunks, currentTimeSeconds)
+        ? // `timelineSeconds` is the chapter's own clock (stream time rebased to
+          // its first chunk), which is what `contiguousReadyChunks` accumulates
+          // from. Using the raw stream time made the spoken point drift a whole
+          // chapter behind once the playlist had more than one chapter.
+          deriveActiveChunkProgress(contiguousReadyChunks, now.timelineSeconds)
         : // Another chapter is playing, so this document has no spoken point.
           {
             activeChunkIndex: null,
             fillByIndex: new Map<number, number>(),
             playedIndexes: new Set<number>(),
           },
-    [contiguousReadyChunks, currentTimeSeconds, isPlaybackJob],
+    [contiguousReadyChunks, isPlaybackJob, now.timelineSeconds],
   );
 
   /**

@@ -40,10 +40,14 @@ export function resolveShowSpinner({
   isWaitingForData,
   playIntent,
 }: Omit<TransportState, "isJobTerminal">): boolean {
+  // "Waiting for data" is producer starvation, which only matters while the
+  // listener wants to play. Leaving it to drive the spinner after a pause was a
+  // stuck "loading" play button after pausing during a stall. A client-side
+  // fetch the listener asked for (a seek or a reopen) still shows, because that
+  // one really is about to produce audio.
+  if (!playIntent) return isLoadingAudio;
   return (
-    isLoadingAudio ||
-    (playIntent && !isAutoplayBlocked && !isPlaying) ||
-    isWaitingForData
+    isLoadingAudio || (!isAutoplayBlocked && !isPlaying) || isWaitingForData
   );
 }
 
