@@ -3907,6 +3907,25 @@ Skip-back round:
    a test can count stream rebuilds and move the buffered window; the new
    regression test asserts a reopen rather than a clamp for repeated presses.
 
+Background listening round:
+
+1. **A locked phone advances chapters.** The playback tick also runs on a 500ms
+   heartbeat, because a hidden page gets no animation frames and `timeupdate`
+   stops when the element stalls at the end of a job. End detection, the
+   auto-advance decision and the window top-up all ride on it.
+2. **The OS media session is wired up** (`player/media-session.ts`): chapter
+   title, play/pause and next/previous chapter on the lock screen and headset
+   buttons, plus the "this page is background media" signal that keeps the
+   renderer alive. Unimplemented actions are registered as null.
+3. **Playback is no longer the route.** `player/load.ts` opens a job into the
+   player; the reader only adopts a chapter when the player is idle, gates every
+   player value behind `isPlaybackJob`, and offers Play for the chapter it is
+   showing. Auto-advance loads the next job directly and only moves the route
+   when the reader was showing the chapter that ended.
+4. Two bugs the split exposed: the loaded job's metadata and stream manifest
+   must still be kept in sync (gated), and `setAnchorIndex` must carry the
+   anchor's offset.
+
 ## Agent Workflow Checklist
 
 When making changes, use this checklist.
