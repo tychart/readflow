@@ -736,6 +736,11 @@ pure logic and thin components:
   *page-length* sidebar — inside a folder with a few rows it was far below the
   fold (and only looked fine when the pane happened to be short). A top-level
   destination should not depend on how tall the document is.
+- `LibraryShell.tsx` — the frame shared by the library and trash routes: the
+  folder tree aside, the phone drawer and its "Folders" button, the grid and the
+  `expanded` state that keeps the open folder's path open. It takes
+  `currentPage: "library" | "trash"` so the same tree can highlight either
+  top-level entry.
 - `LibraryPane.tsx` / `LibraryRow.tsx` — breadcrumb, toolbar, search, ordered
   rows and the bulk bar. Row actions live in a `⋮` menu whose destructive item
   is last; deletion goes to the trash (which is the undo) and **always asks
@@ -3270,6 +3275,10 @@ Library page (`/`, `/library/:folderId`):
 
 Trash page (`/trash`):
 
+- **the same sidebar as the library** (`LibraryShell`), with Trash highlighted
+  instead of Library; the page loads `GET /api/library` alongside `GET /api/trash`
+  so the folder tree and its Trash badge are real. Without that snapshot (an
+  initial load failure) it falls back to a sidebar-less error page.
 - deferred folders/jobs with their subtree job count and deletion time
 - a select-all checkbox in the bulk bar (native, with the real `indeterminate`
   property for a partial selection) beside the selection count
@@ -3816,6 +3825,10 @@ Trash navigation round:
    `indeterminate` state for a partial selection, and the selection is pruned
    when a live refresh removes an entry so a stale id can never be restored or
    purged.
+3. **The Trash route shares the library's sidebar** through a new
+   `LibraryShell` (tree + phone drawer), with Trash as the highlighted entry.
+   The shell also took over the open-folder expansion and drawer state from
+   `LibraryPage`, so the two routes cannot drift.
 
 Trash-confirmation round:
 

@@ -1955,6 +1955,18 @@ test("the trash select-all control selects and purges every entry", async ({
   });
 
   await page.goto("/trash");
+
+  // The trash reuses the library frame, with Trash as the current top-level
+  // entry and the folder tree still there.
+  const tree = page.getByRole("navigation", { name: "Folders" });
+  await expect(tree.getByRole("button", { name: /^Trash/ })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(
+    tree.getByRole("button", { name: "Library" }),
+  ).not.toHaveAttribute("aria-current", "page");
+
   const selectAll = page.getByRole("checkbox", { name: "Select all" });
 
   await selectAll.check();

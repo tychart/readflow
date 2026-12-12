@@ -537,6 +537,7 @@ function trashEntry(
 
 function installTrash() {
   const calls: Call[] = [];
+  const library: LibrarySnapshot = { folders: [], jobs: [], trash_count: 3 };
   const entries = [
     trashEntry("entry-1", "Old job"),
     trashEntry("entry-2", "Old folder", "folder"),
@@ -554,11 +555,34 @@ function installTrash() {
           json: async () => structuredClone(entries),
         };
       }
+      if (url.endsWith("/api/library") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => structuredClone(library),
+        };
+      }
       return { ok: true, status: 204, json: async () => ({}) };
     },
   ) as unknown as typeof fetch;
   return { calls };
 }
+
+it("shows the library sidebar on the trash route with Trash selected", async () => {
+  installTrash();
+  renderLibrary("/trash");
+
+  const tree = await screen.findByRole("navigation", { name: "Folders" });
+  expect(within(tree).getByRole("button", { name: /^Trash/ })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(
+    within(tree).getByRole("button", { name: "Library" }),
+  ).not.toHaveAttribute("aria-current");
+  // The trash content still renders next to it.
+  expect(screen.getByRole("heading", { name: "Trash" })).toBeInTheDocument();
+});
 
 it("select all in the trash selects every entry", async () => {
   installTrash();
@@ -661,6 +685,13 @@ it("restores trashed items", async () => {
               created_at: "2023-11-14T22:13:20Z",
             },
           ],
+        };
+      }
+      if (url.endsWith("/api/library") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ folders: [], jobs: [], trash_count: 1 }),
         };
       }
       return { ok: true, status: 204, json: async () => ({}) };

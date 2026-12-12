@@ -3,7 +3,6 @@ import { Navigate, useNavigate, useParams } from "react-router-dom";
 
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { useAppBootstrap } from "../../hooks/useAppBootstrap";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { api } from "../../lib/api";
 import { useAppStore } from "../../state/store";
 import type {
@@ -14,12 +13,11 @@ import type {
 } from "../../types/api";
 import { MoveDialog, NewJobDialog, PromptDialog } from "./LibraryDialogs";
 import { LibraryPane } from "./LibraryPane";
-import { LibraryTree } from "./LibraryTree";
+import { LibraryShell } from "./LibraryShell";
 import {
   selectionItems as buildSelectionItems,
   filterLibrary,
   folderContents,
-  folderPath,
   type LibraryFilter,
   rangeSelection,
   type TrashRequest,
@@ -54,16 +52,10 @@ export function LibraryPage() {
   // The pending "move to Trash" request, shown as a confirmation before the
   // call: a misclicked row menu used to defer a whole subtree in one tap.
   const [trashRequest, setTrashRequest] = useState<TrashRequest | null>(null);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const lastEvent = useAppStore((state) => state.lastEvent);
-  const isPhone = useMediaQuery(
-    "(max-width: 767px)",
-    typeof window !== "undefined" ? window.innerWidth < 768 : false,
-  );
 
   // Keep the socket lifecycle honest: it is only needed while something is
   // actually rendering or playing. Folder edits from this tab refresh directly.
@@ -131,23 +123,9 @@ export function LibraryPage() {
     [],
   );
 
-  // Keep the tree path to the open folder expanded when the route changes or
-  // the snapshot first arrives.
-  useEffect(() => {
-    if (!snapshot || !currentFolderId) return;
-    const ancestors = folderPath(snapshot.folders, currentFolderId);
-    if (ancestors.length === 0) return;
-    setExpanded((previous) => {
-      const next = new Set(previous);
-      for (const folder of ancestors) next.add(folder.id);
-      return next;
-    });
-  }, [currentFolderId, snapshot]);
-
   useEffect(() => {
     setSelection(new Set());
     setSelectionAnchor(null);
-    setDrawerOpen(false);
   }, [currentFolderId]);
 
   useEffect(() => {
@@ -188,7 +166,6 @@ export function LibraryPage() {
 
   const openFolder = (folderId: string | null) => {
     navigate(folderId ? `/library/${folderId}` : "/");
-    setDrawerOpen(false);
   };
 
   const openJob = (jobId: string, play: boolean) => {
@@ -435,42 +412,7 @@ export function LibraryPage() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 md:grid-cols-[15rem_minmax(0,1fr)]">
-        <aside className="hidden min-h-[60vh] border-r border-[var(--line)] pr-4 md:block">
-          <LibraryTree
-            currentFolderId={currentFolderId}
-            expanded={expanded}
-            onOpenTrash={() => navigate("/trash")}
-            onSelectFolder={openFolder}
-            onToggleExpanded={(folderId) =>
-              setExpanded((previous) => {
-                const next = new Set(previous);
-                if (next.has(folderId)) next.delete(folderId);
-                else next.add(folderId);
-                return next;
-              })
-            }
-            snapshot={snapshot}
-          />
-        </aside>
-
-        {isPhone ? (
-          <button
-            className="mb-2 flex items-center gap-2 rounded-lg border border-[var(--line)] px-3 py-2 text-sm text-[var(--ink-primary)]"
-            onClick={() => setDrawerOpen(true)}
-            type="button"
-          >
-            <svg aria-hidden="true" height="14" viewBox="0 0 16 16" width="14">
-              <path
-                d="M2 4h12M2 8h12M2 12h12"
-                stroke="currentColor"
-                strokeWidth="1.6"
-              />
-            </svg>
-            Folders
-          </button>
-        ) : null}
-
+      <LibraryShell currentFolderId={currentFolderId} snapshot={snapshot}>
         <LibraryPane
           actions={actions}
           filter={filter}
@@ -504,35 +446,7 @@ export function LibraryPage() {
           selection={selection}
           snapshot={snapshot}
         />
-      </div>
-
-      {isPhone && drawerOpen ? (
-        <div className="fixed inset-0 z-50 flex">
-          <button
-            aria-label="Close folders"
-            className="absolute inset-0 bg-black/50"
-            onClick={() => setDrawerOpen(false)}
-            type="button"
-          />
-          <div className="relative z-10 h-full w-72 overflow-y-auto bg-[var(--surface)] p-4 shadow-xl">
-            <LibraryTree
-              currentFolderId={currentFolderId}
-              expanded={expanded}
-              onOpenTrash={() => navigate("/trash")}
-              onSelectFolder={openFolder}
-              onToggleExpanded={(folderId) =>
-                setExpanded((previous) => {
-                  const next = new Set(previous);
-                  if (next.has(folderId)) next.delete(folderId);
-                  else next.add(folderId);
-                  return next;
-                })
-              }
-              snapshot={snapshot}
-            />
-          </div>
-        </div>
-      ) : null}
+      </LibraryShell>
 
       {dialogNode}
 

@@ -5,6 +5,11 @@ import { buildFolderTree, type FolderNode } from "./library-model";
 interface LibraryTreeProps {
   snapshot: LibrarySnapshot;
   currentFolderId: string | null;
+  /**
+   * Which top-level entry the route is showing. The trash page renders this
+   * same tree, so Trash is the highlighted entry there (and Library is not).
+   */
+  currentPage?: "library" | "trash";
   expanded: ReadonlySet<string>;
   onToggleExpanded: (folderId: string) => void;
   onSelectFolder: (folderId: string | null) => void;
@@ -18,12 +23,15 @@ interface LibraryTreeProps {
 export function LibraryTree({
   snapshot,
   currentFolderId,
+  currentPage = "library",
   expanded,
   onToggleExpanded,
   onSelectFolder,
   onOpenTrash,
 }: LibraryTreeProps) {
   const { roots } = useMemo(() => buildFolderTree(snapshot), [snapshot]);
+  const librarySelected = currentPage === "library" && currentFolderId === null;
+  const trashSelected = currentPage === "trash";
 
   const renderNode = (node: FolderNode, depth: number) => {
     const isOpen = expanded.has(node.folder.id);
@@ -86,9 +94,9 @@ export function LibraryTree({
       <ul className="space-y-0.5">
         <li>
           <button
-            aria-current={currentFolderId === null ? "page" : undefined}
+            aria-current={librarySelected ? "page" : undefined}
             className={`w-full rounded-lg px-2 py-1.5 text-left text-sm font-semibold transition ${
-              currentFolderId === null
+              librarySelected
                 ? "bg-[var(--amber-soft)] text-[var(--amber)]"
                 : "text-[var(--ink-primary)] hover:bg-[var(--hover-bg)]"
             }`}
@@ -104,7 +112,12 @@ export function LibraryTree({
               the *page-length* sidebar, which pushed it out of view as soon as a
               folder had a few rows. */}
           <button
-            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
+            aria-current={trashSelected ? "page" : undefined}
+            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition ${
+              trashSelected
+                ? "bg-[var(--amber-soft)] text-[var(--amber)]"
+                : "text-[var(--ink-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
+            }`}
             onClick={onOpenTrash}
             type="button"
           >
