@@ -1,13 +1,12 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { focusableWithin } from "../hooks/useModalFocusTrap";
+import {
+  getPlaybackBuffer,
+  invalidatePlaybackBufferCache,
+  resetPlaybackBuffer,
+} from "../state/playback-buffer";
 import {
   DEFAULT_READER_SETTINGS,
   type ReaderSettings,
@@ -34,6 +33,11 @@ afterEach(() => {
   document.body.style.overflow = "";
 });
 
+beforeEach(() => {
+  resetPlaybackBuffer();
+  invalidatePlaybackBufferCache();
+});
+
 type MenuProps = Parameters<typeof ReaderSettingsMenu>[0];
 
 function buildProps({
@@ -47,47 +51,10 @@ function buildProps({
     onReset: vi.fn(),
     playbackRate: 1,
     onPlaybackRateChange: vi.fn(),
-    variant: "dialog",
     showConveyorControls: false,
     ...overrides,
     settings: { ...DEFAULT_READER_SETTINGS, ...settings },
   };
-}
-
-/**
- * jsdom has no `TouchEvent`, so dispatch a touch event with the fields the sheet
- * gesture reads (`touches` / `changedTouches` / `timeStamp`).
- */
-function dispatchTouch(
-  target: Element,
-  type: "touchstart" | "touchmove" | "touchend",
-  clientY: number,
-  at: number,
-) {
-  const touch = { clientX: 0, clientY, identifier: 0, target };
-  const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", {
-    value: type === "touchend" ? [] : [touch],
-  });
-  Object.defineProperty(event, "changedTouches", { value: [touch] });
-  Object.defineProperty(event, "timeStamp", { value: at });
-  // The gesture handler is a native listener, so flush React's work per event.
-  act(() => {
-    target.dispatchEvent(event);
-  });
-  return event;
-}
-
-/**
- * Drag the sheet header from `startY` to `endY` in two samples `stepMs` apart, so
- * the release velocity is (endY - startY) / (2 * stepMs).
- */
-function swipeSheet(panel: Element, startY: number, endY: number, stepMs = 16) {
-  const midY = startY + (endY - startY) / 2;
-  dispatchTouch(panel, "touchstart", startY, 0);
-  dispatchTouch(panel, "touchmove", midY, stepMs);
-  dispatchTouch(panel, "touchmove", endY, stepMs * 2);
-  dispatchTouch(panel, "touchend", endY, stepMs * 2);
 }
 
 /** The panel links to the library and trash, so it needs router context. */
@@ -119,7 +86,6 @@ describe("ReaderSettingsMenu", () => {
     const dialog = screen.getByRole("dialog", { name: "Reader settings" });
     // Centered modal on a blurred, dismissable backdrop.
     expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(dialog.getAttribute("data-enter")).toBe("dialog");
     expect(dialog.className).toContain("max-w-2xl");
     const backdrop = screen.getByTestId("reader-settings-backdrop");
     expect(backdrop.className).toContain("backdrop-blur-md");
@@ -270,122 +236,42 @@ describe("ReaderSettingsMenu", () => {
   });
 });
 
-describe("ReaderSettingsMenu phone sheet", () => {
-  function openSheet() {
-    openMenu(buildProps({ variant: "sheet" }));
+describe("ReaderSettingsMenu modal behaviour", () => {
+  function openDialog() {
+    openMenu(buildProps());
     return screen.getByRole("dialog", { name: "Reader settings" });
   }
 
-  test("locks the page in both layouts and restores it on close", () => {
-    openSheet();
+  test("locks the page while open and restores it on close", () => {
+    openDialog();
     expect(document.body.style.overflow).toBe("hidden");
 
     fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     expect(document.body.style.overflow).toBe("");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    cleanup();
-    openMenu(buildProps({ variant: "dialog" }));
-    expect(document.body.style.overflow).toBe("hidden");
   });
 
-  test("portals both layouts out of the playbar's stacking context", () => {
-    openSheet();
+  test("portals the dialog out of the playbar's stacking context", () => {
+    openDialog();
 
-    // Inline, the sheet inherited the sticky playbar's `z-30` context, so the
+    // Inline, the panel inherited the sticky playbar's `z-30` context, so the
     // phone dock (z-40) painted over it and cut off its bottom controls.
-    expect(screen.getByTestId("reader-settings").parentElement).toBe(
-      document.body,
-    );
-
-    cleanup();
-    openMenu(buildProps({ variant: "dialog" }));
-    // The centered dialog is portalled too, just inside a fixed container.
     expect(screen.getByTestId("reader-settings").closest("body")).toBe(
       document.body,
     );
-    expect(
-      screen.getByTestId("reader-settings").parentElement?.parentElement,
-    ).toBe(document.body);
   });
 
-  test("reserves the phone safe area and a dynamic viewport height", () => {
-    const panel = openSheet();
+  test("uses the same centered card at every width", () => {
+    const panel = openDialog();
 
-    expect(panel.style.paddingBottom).toContain("safe-area-inset-bottom");
-    expect(panel.style.maxHeight).toBe("70dvh");
-    expect(panel.className).toContain("bottom-0");
-  });
-
-  test("renders the sheet variant with a dismissable backdrop", () => {
-    openSheet();
-    fireEvent.pointerDown(screen.getByTestId("reader-settings-backdrop"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  test("dragging down moves the sheet with the finger", () => {
-    const panel = openSheet();
-
-    dispatchTouch(panel, "touchstart", 400, 0);
-    dispatchTouch(panel, "touchmove", 460, 16);
-
-    expect(panel.style.transform).toBe("translateY(60px)");
-  });
-
-  test("a long downward swipe closes the sheet without touching the close button", () => {
-    const panel = openSheet();
-
-    swipeSheet(panel, 400, 520, 120);
-
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  test("a short slow nudge springs back and keeps the sheet open", () => {
-    const panel = openSheet();
-
-    // 30px over ~320ms is neither far nor fast enough.
-    swipeSheet(panel, 400, 430, 160);
-
-    expect(panel.style.transform).toBe("");
-    expect(
-      screen.getByRole("dialog", { name: "Reader settings" }),
-    ).toBeInTheDocument();
-  });
-
-  test("a short fast flick closes the sheet", () => {
-    const panel = openSheet();
-
-    // 48px in ~32ms: under the distance threshold, but thrown.
-    swipeSheet(panel, 400, 448, 16);
-
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  test("the sheet's own scrolling is untouched when it is not at the top", () => {
-    const panel = openSheet();
-    panel.scrollTop = 40;
-
-    dispatchTouch(panel, "touchstart", 400, 0);
-    dispatchTouch(panel, "touchmove", 520, 16);
-    dispatchTouch(panel, "touchend", 520, 32);
-
-    expect(panel.style.transform).toBe("");
-    expect(
-      screen.getByRole("dialog", { name: "Reader settings" }),
-    ).toBeInTheDocument();
-  });
-
-  test("declares itself modal in both layouts", () => {
-    openSheet();
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
-
-    cleanup();
-    openMenu(buildProps({ variant: "dialog" }));
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(panel.className).toContain("max-w-2xl");
+    expect(panel.className).toContain("rounded-2xl");
+    expect(panel.className).not.toContain("bottom-0");
+    expect(panel.parentElement?.className).toContain("items-center");
   });
 
   test("keeps Tab inside the dialog, wrapping at both ends", () => {
-    const panel = openSheet();
+    const panel = openDialog();
     const focusables = focusableWithin(panel);
     expect(focusables.length).toBeGreaterThan(1);
 
@@ -414,7 +300,7 @@ describe("ReaderSettingsMenu phone sheet", () => {
   });
 
   test("leaves in-panel tabbing to the browser", () => {
-    const panel = openSheet();
+    const panel = openDialog();
     const focusables = focusableWithin(panel);
     focusables[0].focus();
 
@@ -430,7 +316,7 @@ describe("ReaderSettingsMenu phone sheet", () => {
   });
 
   test("dismissing with the backdrop returns focus to the gear", () => {
-    openSheet();
+    openDialog();
     const gear = screen.getByRole("button", { name: "Reader settings" });
 
     fireEvent.pointerDown(screen.getByTestId("reader-settings-backdrop"));
@@ -438,29 +324,77 @@ describe("ReaderSettingsMenu phone sheet", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.activeElement).toBe(gear);
   });
+});
 
-  test("swiping the sheet away returns focus to the gear", () => {
-    const panel = openSheet();
-    const gear = screen.getByRole("button", { name: "Reader settings" });
+describe("numeric fields", () => {
+  test("can be cleared completely without changing the setting", () => {
+    openMenu(buildProps());
+    const field = screen.getByLabelText("Buffer ahead");
+    expect(field).toHaveValue(20);
 
-    swipeSheet(panel, 400, 520, 120);
+    fireEvent.change(field, { target: { value: "" } });
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(gear);
+    // Empty is a draft, not a value: it must not collapse to the minimum.
+    expect(field).toHaveValue(null);
+    expect(getPlaybackBuffer().aheadChunks).toBe(20);
   });
 
-  test("an upward drag is left to the panel instead of dismissing", () => {
-    const panel = openSheet();
+  test("restores the last number when the field is left empty", () => {
+    openMenu(buildProps());
+    const field = screen.getByLabelText("Buffer ahead");
 
-    dispatchTouch(panel, "touchstart", 400, 0);
-    dispatchTouch(panel, "touchmove", 340, 16);
-    dispatchTouch(panel, "touchmove", 300, 32);
-    dispatchTouch(panel, "touchend", 300, 32);
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.blur(field);
 
-    expect(panel.style.transform).toBe("");
-    expect(
-      screen.getByRole("dialog", { name: "Reader settings" }),
-    ).toBeInTheDocument();
+    expect(field).toHaveValue(20);
+    expect(getPlaybackBuffer().aheadChunks).toBe(20);
+  });
+
+  test("applies a typed number on blur, not on every keystroke", () => {
+    openMenu(buildProps());
+    const field = screen.getByLabelText("Buffer ahead");
+
+    fireEvent.change(field, { target: { value: "35" } });
+    expect(field).toHaveValue(35);
+    expect(getPlaybackBuffer().aheadChunks).toBe(20);
+
+    fireEvent.blur(field);
+    expect(getPlaybackBuffer().aheadChunks).toBe(35);
+  });
+
+  test("commits on Enter and clamps to the field's range", () => {
+    openMenu(buildProps());
+    const field = screen.getByLabelText("Buffer ahead");
+
+    fireEvent.change(field, { target: { value: "999" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    expect(field).toHaveValue(200);
+    expect(getPlaybackBuffer().aheadChunks).toBe(200);
+  });
+
+  test("flushes a draft when the dialog closes without a blur", () => {
+    openMenu(buildProps());
+    const field = screen.getByLabelText("Buffer ahead");
+
+    fireEvent.change(field, { target: { value: "35" } });
+    // Escape dismisses without moving focus, so no blur ever fires.
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(getPlaybackBuffer().aheadChunks).toBe(35);
+  });
+
+  test("skip fields revert an emptied draft without writing anything", () => {
+    openMenu(buildProps());
+    const field = screen.getByLabelText("Skip back");
+    expect(field).toHaveValue(10);
+
+    fireEvent.change(field, { target: { value: "" } });
+    expect(field).toHaveValue(null);
+
+    fireEvent.blur(field);
+    expect(field).toHaveValue(10);
   });
 });
 

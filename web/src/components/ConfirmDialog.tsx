@@ -35,7 +35,7 @@ export function ConfirmDialog({
   return (
     <Dialog
       footer={
-        <div className="ml-auto flex gap-2">
+        <div className="flex justify-end gap-2">
           <button
             className="rounded-lg border border-[var(--line)] px-4 py-2 text-sm font-semibold text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
             onClick={onCancel}

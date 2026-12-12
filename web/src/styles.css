@@ -225,12 +225,8 @@ html {
 
 /* ── Modal dialog entrance ───────────────────────────────── */
 /*
- * A short settle-in, owned by CSS so it costs the components nothing. The
- * centered dialog lifts and scales; the phone sheet only fades, because its
- * transform is reserved for the swipe gesture (an entrance animation that also
- * animated transform would fight the inline drag offset).
- *
- * The reduced-motion block above collapses both to 0.01ms, so no extra guard is
+ * A short settle-in, owned by CSS so it costs the component nothing. The
+ * reduced-motion block above collapses it to 0.01ms, so no extra guard is
  * needed here.
  */
 @keyframes readflow-dialog-in {
@@ -244,21 +240,8 @@ html {
   }
 }
 
-@keyframes readflow-dialog-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.dialog-surface[data-enter="dialog"] {
+.dialog-surface {
   animation: readflow-dialog-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.dialog-surface[data-enter="sheet"] {
-  animation: readflow-dialog-fade-in 140ms ease-out;
 }
 
 /* ── Tailwind dark variant ────────────────────────────────── */

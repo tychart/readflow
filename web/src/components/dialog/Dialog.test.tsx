@@ -176,24 +176,3 @@ test("renders a footer and grouped sections", () => {
   expect(screen.getByRole("button", { name: "Done" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "Playback" })).toBeInTheDocument();
 });
-
-test("renders the sheet layout as a bottom sheet with a swipe-dismissable backdrop", () => {
-  render(
-    <Dialog
-      onClose={vi.fn()}
-      open
-      testId="sheet"
-      title="Preferences"
-      variant="sheet"
-    >
-      body
-    </Dialog>,
-  );
-
-  const panel = screen.getByTestId("sheet");
-  expect(panel.className).toContain("bottom-0");
-  expect(panel.getAttribute("data-enter")).toBe("sheet");
-  expect(screen.getByTestId("sheet-backdrop").className).toContain(
-    "backdrop-blur-md",
-  );
-});

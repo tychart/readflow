@@ -1356,7 +1356,7 @@ test("the header fades in the open job's title as the playbar compacts", async (
   ).toBe(true);
 });
 
-test("playback speed lives in the reader settings sheet and badges the playbar", async ({
+test("playback speed lives in the reader settings dialog and badges the playbar", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1398,121 +1398,9 @@ test("playback speed lives in the reader settings sheet and badges the playbar",
   await expect(page.getByTestId("playback-rate-indicator")).toHaveText("1.5×");
 });
 
-test.describe("reader settings sheet gestures", () => {
-  test.use({ hasTouch: true });
-
-  /** Dispatch one real `TouchEvent` on the open settings sheet. */
-  async function fireTouch(
-    page: import("@playwright/test").Page,
-    type: "touchstart" | "touchmove" | "touchend",
-    clientY: number,
-  ) {
-    await page.evaluate(
-      ({ type, clientY }) => {
-        const panel = document.querySelector<HTMLElement>(
-          '[data-testid="reader-settings"]',
-        );
-        if (!panel) throw new Error("settings sheet is not open");
-        const makeTouch = (y: number) =>
-          new Touch({ identifier: 1, target: panel, clientX: 180, clientY: y });
-        const active = type === "touchend" ? [] : [makeTouch(clientY)];
-        panel.dispatchEvent(
-          new TouchEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            changedTouches: [makeTouch(clientY)],
-            targetTouches: active,
-            touches: active,
-          }),
-        );
-      },
-      { type, clientY },
-    );
-  }
-
-  /**
-   * Swipe the sheet from `fromY` to `toY` (screen coordinates: larger Y is
-   * lower). Events are spaced out so the release velocity is realistic — a
-   * same-task burst would register as an infinite-speed flick.
-   */
-  async function swipeSheet(
-    page: import("@playwright/test").Page,
-    fromY: number,
-    toY: number,
-    { stepMs = 30, steps = 6 } = {},
-  ) {
-    await fireTouch(page, "touchstart", fromY);
-    for (let step = 1; step <= steps; step += 1) {
-      await page.waitForTimeout(stepMs);
-      await fireTouch(
-        page,
-        "touchmove",
-        fromY + ((toY - fromY) * step) / steps,
-      );
-    }
-    await fireTouch(page, "touchend", toY);
-  }
-
-  test("the sheet paints over the phone dock and reaches the bottom of the screen", async ({
-    page,
-  }) => {
+test.describe("reader settings dialog on a phone", () => {
+  async function openSettings(page: import("@playwright/test").Page) {
     await page.setViewportSize({ width: 390, height: 844 });
-
-    await page.route("**/api/jobs/job-1", async (route) => {
-      await route.fulfill({ json: buildJob(6, "queued") });
-    });
-    await page.route("**/api/jobs/job-1/manifest", async (route) => {
-      await route.fulfill({ json: buildManifest(6) });
-    });
-    await page.route("**/api/jobs/job-1/chunks/**", async (route) => {
-      await route.fulfill({ body: "abc" });
-    });
-
-    await page.goto("/jobs/job-1");
-    await expect(page.getByTestId("reader-dock")).toBeVisible();
-
-    await page.getByRole("button", { name: "Reader settings" }).click();
-    const sheet = page.getByRole("dialog", { name: "Reader settings" });
-    await expect(sheet).toBeVisible();
-
-    // The sheet is portalled to <body>, so it covers the dock instead of being
-    // clipped behind it. Hit-testing the dock's centre is the real paint-order
-    // check: before the portal, the dock's own buttons answered here.
-    const dockCovered = await page.evaluate(() => {
-      const dock = document
-        .querySelector('[data-testid="reader-dock"]')
-        ?.getBoundingClientRect();
-      if (!dock) throw new Error("reader dock is not rendered");
-      const hit = document.elementFromPoint(
-        dock.left + dock.width / 2,
-        dock.top + dock.height / 2,
-      );
-      return !hit?.closest('[data-testid="reader-dock"]');
-    });
-    expect(dockCovered).toBe(true);
-
-    // Anchored to the viewport bottom, and the last control is reachable.
-    const geometry = await sheet.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return { bottom: rect.bottom, viewportHeight: window.innerHeight };
-    });
-    expect(
-      Math.abs(geometry.bottom - geometry.viewportHeight),
-    ).toBeLessThanOrEqual(2);
-
-    await sheet
-      .getByRole("button", { name: "Reset to defaults" })
-      .scrollIntoViewIfNeeded();
-    await expect(
-      sheet.getByRole("button", { name: "Reset to defaults" }),
-    ).toBeVisible();
-  });
-
-  test("swiping down closes the sheet without scrolling the page behind it", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-
     await page.route("**/api/jobs/job-1", async (route) => {
       await route.fulfill({ json: buildJob(20, "queued") });
     });
@@ -1527,6 +1415,60 @@ test.describe("reader settings sheet gestures", () => {
     await expect(
       page.getByRole("heading", { name: "Playwright job" }),
     ).toBeVisible();
+    await page.getByRole("button", { name: "Reader settings" }).click();
+    const dialog = page.getByRole("dialog", { name: "Reader settings" });
+    await expect(dialog).toBeVisible();
+    return dialog;
+  }
+
+  test("is the same centered dialog as wider screens and paints over the dock", async ({
+    page,
+  }) => {
+    const dialog = await openSettings(page);
+
+    // Portalled to <body>, so it covers the dock instead of being clipped
+    // behind it. Hit-testing the dock's centre is the real paint-order check.
+    const dockCovered = await page.evaluate(() => {
+      const dock = document
+        .querySelector('[data-testid="reader-dock"]')
+        ?.getBoundingClientRect();
+      if (!dock) throw new Error("reader dock is not rendered");
+      const hit = document.elementFromPoint(
+        dock.left + dock.width / 2,
+        dock.top + dock.height / 2,
+      );
+      return !hit?.closest('[data-testid="reader-dock"]');
+    });
+    expect(dockCovered).toBe(true);
+
+    // Centered with breathing room, not pinned to the bottom edge.
+    const geometry = await dialog.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        viewportHeight: window.innerHeight,
+        viewportWidth: window.innerWidth,
+      };
+    });
+    expect(geometry.top).toBeGreaterThan(0);
+    expect(geometry.left).toBeGreaterThan(0);
+    expect(geometry.bottom).toBeLessThan(geometry.viewportHeight);
+    expect(geometry.right).toBeLessThan(geometry.viewportWidth);
+
+    // The last control is reachable by scrolling the dialog's own body.
+    await dialog
+      .getByRole("button", { name: "Reset to defaults" })
+      .scrollIntoViewIfNeeded();
+    await expect(
+      dialog.getByRole("button", { name: "Reset to defaults" }),
+    ).toBeVisible();
+  });
+
+  test("locks the page behind it and unlocks on close", async ({ page }) => {
+    await openSettings(page);
 
     // Scroll the reader first, so "the page moved" is detectable.
     await page.evaluate(() =>
@@ -1534,31 +1476,20 @@ test.describe("reader settings sheet gestures", () => {
     );
     await page.waitForTimeout(120);
 
-    await page.getByRole("button", { name: "Reader settings" }).click();
-    const sheet = page.getByRole("dialog", { name: "Reader settings" });
-    await expect(sheet).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "Reader settings" });
+    expect(await page.evaluate(() => document.body.style.overflow)).toBe(
+      "hidden",
+    );
 
-    // A small downward swipe: the sheet follows the finger and springs back, and
-    // the reader behind it must not move at all.
-    await fireTouch(page, "touchstart", 300);
-    await page.waitForTimeout(30);
-    await fireTouch(page, "touchmove", 324);
-    expect(
-      await sheet.evaluate(
-        (element) => (element as HTMLElement).style.transform,
-      ),
-    ).toBe("translateY(24px)");
-    await fireTouch(page, "touchend", 324);
+    await dialog
+      .getByRole("button", { name: "Reset to defaults" })
+      .scrollIntoViewIfNeeded();
     expect(await page.evaluate(() => window.scrollY)).toBe(120);
-    await expect(sheet).toBeVisible();
-    await expect(sheet).toHaveCSS("transform", "none");
 
-    // A real swipe dismisses it without tapping the close button.
-    await swipeSheet(page, 300, 520);
-    await expect(sheet).toHaveCount(0);
-    expect(await page.evaluate(() => window.scrollY)).toBe(120);
-    // The page is unlocked again once the sheet is gone.
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await expect(dialog).toHaveCount(0);
     expect(await page.evaluate(() => document.body.style.overflow)).toBe("");
+    expect(await page.evaluate(() => window.scrollY)).toBe(120);
   });
 });
 

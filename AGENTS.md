@@ -934,9 +934,9 @@ scarcest space — on a phone it squeezed the whole-document waveform down to
 control back into `Playbar`.
 
 - Presets are `PLAYBACK_SPEED_PRESETS` = 0.75, 1, 1.25, 1.5, 1.75, 2, rendered
-  as a 3-column grid (six thumb-sized targets, tidy on both the phone sheet and
-  the desktop popover). Slower/faster than the presets stays reachable through
-  the slider or the numeric input.
+  as a 3-column grid (six thumb-sized targets, tidy on both the phone dialog and
+  the desktop one). Slower/faster than the presets stays reachable through the
+  slider or the numeric input.
 - The rate is **persisted per device** as `ReaderSettings.playbackRate` (see
   below) and applied when a reader opens; the live value is still player state,
   so `ReaderSettingsMenu` receives `playbackRate` + `onPlaybackRateChange`
@@ -1452,7 +1452,7 @@ around 150px of the 220px range).
 - **The title text is now duplicated on a reader page** (header + page heading),
   which is expected. Playwright's `getByText("Playwright job")` is therefore
   ambiguous in e2e — use `getByRole("heading", …)` for the page heading, as the
-  reader/settings-sheet specs do.
+  reader/settings-dialog specs do.
 - **Never put an `sr-only` span inside a truncated control.** `sr-only` is
   `position: absolute`; a `<button>` is not a positioned ancestor, so the button's
   `overflow: hidden` does not clip it — it laid out at the end of the *untruncated*
@@ -1688,12 +1688,13 @@ change — see “Playback speed”.
 combining the user's override with the OS preference; `useReaderMotion()` is its
 hook. Do not re-derive motion in a component.
 - The panel is a **proper modal dialog built on the shared `Dialog`**
-  (`web/src/components/dialog/`): centered with a blurred backdrop from tablet
-  widths up, and a bottom sheet on phones (`variant`). Both layouts render one
-  shared body of `DialogSection` cards (Playback / Reading / Transport /
-  Keyboard / Library), so the controls, labels and persistence cannot diverge.
-  The old implementation was a 288px anchored popover whose content ran off the
-  bottom of the screen.
+  (`web/src/components/dialog/`): the same centered card with a blurred backdrop
+  at every width, and one shared body of `DialogSection` cards (Playback /
+  Reading / Transport / Keyboard / Library). On a phone it is a near-full-screen
+  card whose body scrolls between the pinned header and footer; there is no
+  separate sheet layout any more, so there is one look, one dismissal model and
+  one body of controls. The old implementation was a 288px anchored popover whose
+  content ran off the bottom of the screen.
 - `Dialog` owns every modal concern once, so a new dialog needs no plumbing:
   `createPortal` to `<body>`, `aria-modal` + `aria-labelledby`, a focus trap,
   Escape/backdrop dismissal, a reference-counted page scroll lock, focus
@@ -1716,30 +1717,25 @@ fades out as the playbar compacts, and settings must stay reachable. Playback sp
 is inside the panel (its first section), which is why the gear is now the only
 extra control in that row; the playbar itself only carries a “1.5×” badge in the
 metadata row when the rate is off 1×.
-- **The dialog is modal in both layouts.** While it is open the reader page is
-  scroll-locked, the backdrop is `touch-none overscroll-none` (sheet) and
-  Tab cannot leave the panel.
+- **The dialog is modal at every width.** While it is open the reader page is
+  scroll-locked, only the panel's body scrolls, and Tab cannot leave the panel.
 - **The dialog is portalled to `<body>`**, and that is required, not stylistic.
   Rendered inline it inherited the sticky playbar wrapper's `z-30` stacking
   context, so the phone dock (root, `z-40`) painted over it and cut off the bottom
   of the panel — the shortcuts and the reset button were unreachable. The portal
-  puts the backdrop at `z-[60]` and the panel above it (sheet `z-[70]`), above the
-  header (`z-50`), the dock and the sidebar.
-- The sheet sizes with `70dvh` (inline, with the `max-h-[70vh]` class as the
-  fallback) and pads its bottom with `max(1rem, env(safe-area-inset-bottom))`, so
-  the URL bar collapsing and the home indicator cannot clip the last control.
-- **Swipe down dismisses the sheet** (`useSheetDismissGesture` +
-  `lib/sheet-gesture.ts`). It is a touch-listener implementation on purpose: the
-  panel is scrollable, so a downward pan normally belongs to the browser, and only
-  a non-passive `touchmove` that calls `preventDefault()` can take the gesture
-  back. It arms only when the panel is at `scrollTop === 0`, so scrolling long
-  settings content is untouched, and an upward move abandons the drag and hands
-  the gesture back to native scrolling. Release dismisses on distance
-  (`max(80px, 25% of the sheet)`) **or** a flick (≥0.5 px/ms with ≥40px of
-  travel); velocity is measured sample-to-sample because the finger does not move
-  between the last `touchmove` and `touchend`. Pure thresholds live in
-  `sheet-gesture.test.ts`; the Playwright test swipes with real `TouchEvent`s and
-  asserts the page behind does not scroll.
+  puts the backdrop at `z-[60]` and the panel above it, above the header
+  (`z-50`), the dock and the sidebar.
+- The panel is capped at `calc(100dvh - 3rem)` with the body scrolling inside it;
+  the footer stacks on phones (full-width reset under the build id) and becomes a
+  single row from `sm` up.
+- **The old phone bottom sheet and its swipe-to-dismiss gesture are gone**
+  (`useSheetDismissGesture`, `lib/sheet-gesture.ts` and its tests were deleted
+  when phones moved onto the same dialog). Do not resurrect a second mobile
+  layout: the e2e suite pins the same centered card at 390px.
+- **Numeric fields hold a draft.** `NumberField` keeps its own input string and
+  commits on blur/Enter, so the box can be cleared completely instead of snapping
+  to its minimum, and leaving it empty restores the last committed number. Do not
+  go back to writing every keystroke through to the store.
 
 ### "Render rest now" (manual lookahead override)
 
@@ -3290,7 +3286,7 @@ Reader page:
   continuous play on by default); an "End of <folder>" card with Replay when
   the folder is finished
 - reader settings (playback speed, motion, conveyor, jump buttons, window size) persisted per device,
-  in a phone bottom sheet that closes on a downward swipe
+  in the same centered settings dialog at every width (a near-full-screen card on a phone)
 - a phone bottom dock with the transport and conveyor in the thumb zone
 - allow download of rendered contiguous audio as m4a, mp3, opus, flac or wav
 
@@ -3756,7 +3752,8 @@ Scroll-compaction round:
    accessible home link), so no scroll-derived state is needed for its
    interactivity.
 
-Reader-settings sheet round:
+Reader-settings sheet round (historical — the sheet was later replaced by the
+same centered dialog at every width):
 
 1. **The phone sheet no longer scrolls the page behind it.** Body scroll is locked
    while it is open (restored on close), the backdrop is `touch-none`, and the
@@ -3768,13 +3765,14 @@ Reader-settings sheet round:
 Shared-dialog round:
 
 1. **Reader settings is a proper modal dialog**, not a 288px anchored popover.
-   Centered with a blurred backdrop from tablet widths up, and the existing
-   swipe-dismissable bottom sheet on phones; the body is a two-column grid of
+   Centered with a blurred backdrop, and the body is a two-column grid of
    `DialogSection` cards (Playback / Reading / Transport / Keyboard / Library)
-   with the build id and reset in the footer.
+   with the build id and reset in the footer. Follow-up: phones were moved onto
+   the same centered card, and the bottom sheet plus its swipe gesture were
+   deleted (see “Reader settings”).
 2. **`components/dialog/Dialog.tsx` is the one modal primitive** (portal,
    `aria-modal` + `aria-labelledby`, focus trap, Escape/backdrop dismissal,
-   scroll lock, focus restoration, blurred backdrop, `dialog`/`sheet` layouts).
+   scroll lock, focus restoration, blurred backdrop).
    `ConfirmDialog` was rewritten on top of it, which also removed its duplicated
    `confirm-dialog-title` id and gave it the missing focus trap, scroll lock and
    focus restoration.
@@ -3783,8 +3781,13 @@ Shared-dialog round:
    dialog cannot dismiss both or unlock the page while its parent is open.
 4. **Backdrop dismissal is a press on the backdrop**, not a click that may have
    started inside the panel, so dragging text out of a dialog no longer closes it.
-5. **Tablets (768–1023px) get the dialog too**; only phone widths keep the sheet,
-   which leaves the swipe gesture and the bottom-dock stacking unchanged.
+5. **Every width uses the dialog**, phones included; the sheet layout, its
+   swipe gesture and `lib/sheet-gesture.ts` are gone.
+6. **Numeric fields keep a draft** and commit on blur/Enter, so a field can be
+   cleared completely and an empty box restores the last committed number. This
+   replaced writing `Number(value)` through to the store on every keystroke,
+   where an empty string became `0` and got clamped to the minimum (the "it
+   always keeps one digit" bug).
 
 Playback-speed round:
 
@@ -3792,8 +3795,8 @@ Playback-speed round:
    section), which frees the top row — on a phone that row was squeezing the
    whole-document waveform to ~75px.
 2. **One-tap presets** (0.75, 1, 1.25, 1.5, 1.75, 2) in a 3-column grid, for
-   thumb-sized selection on the phone sheet; the slider and numeric input stay
-   for arbitrary rates.
+   thumb-sized selection on a phone; the slider and numeric input stay for
+   arbitrary rates.
 3. **The rate is remembered per device** as `ReaderSettings.playbackRate`
    (0.1–4, sanitized), applied when a reader opens and reset by “Reset to
    defaults”.

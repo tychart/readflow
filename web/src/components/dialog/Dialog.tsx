@@ -8,20 +8,18 @@ import {
 import { createPortal } from "react-dom";
 
 import { useModalFocusTrap } from "../../hooks/useModalFocusTrap";
-import { useSheetDismissGesture } from "../../hooks/useSheetDismissGesture";
 import {
   isTopModal,
   lockBodyScroll,
   registerModal,
   unregisterModal,
 } from "../../lib/modal-stack";
-import { sheetBackdropOpacity } from "../../lib/sheet-gesture";
 
 /* ── Types ────────────────────────────────────────────────── */
 
 export type DialogSize = "sm" | "md" | "lg" | "xl";
 
-/** Width cap for the centered layout. The sheet is always full width. */
+/** Width cap for the centered layout. */
 const SIZE_CLASSES: Record<DialogSize, string> = {
   sm: "max-w-sm",
   md: "max-w-lg",
@@ -39,13 +37,8 @@ export interface DialogProps {
   description?: ReactNode;
   /** Decorative header glyph, rendered inside an amber badge. */
   icon?: ReactNode;
-  /** Width cap on the centered layout (default `md`). */
+  /** Width cap (default `md`). */
   size?: DialogSize;
-  /**
-   * `dialog` (default) is a centered modal. `sheet` is the phone layout: a
-   * bottom sheet that can be swiped down.
-   */
-  variant?: "dialog" | "sheet";
   /** Focused on open. Defaults to the panel itself. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   /**
@@ -54,7 +47,7 @@ export interface DialogProps {
    * programmatic one (jsdom never focuses a clicked button).
    */
   returnFocusRef?: RefObject<HTMLElement | null>;
-  /** Pinned action row (centered layout) / trailing row (sheet). */
+  /** Pinned action row under the scrollable body. */
   footer?: ReactNode;
   /** Accessible name for the close control. */
   closeLabel?: string;
@@ -74,11 +67,10 @@ export interface DialogProps {
  * Escape/backdrop dismissal, page-scroll lock, focus restoration and an
  * aria-labelledby heading. `DialogSection` groups content inside it.
  *
- * The two layouts share the same header/body/footer; only the geometry and the
- * scroll owner differ. A centered dialog scrolls its body between a pinned
- * header and footer, while the phone sheet is itself the scroll container — the
- * swipe-to-dismiss gesture only arms at its scroll top, so scrolling long
- * settings is untouched.
+ * The same centered layout is used at every width. On a phone that means a
+ * near-full-screen card whose body scrolls between a pinned header and footer,
+ * which keeps one set of controls, one dismissal model and one look instead of a
+ * separate gesture-driven sheet.
  */
 export function Dialog({
   open,
@@ -87,7 +79,6 @@ export function Dialog({
   description,
   icon,
   size = "md",
-  variant = "dialog",
   initialFocusRef,
   returnFocusRef,
   footer,
@@ -102,16 +93,9 @@ export function Dialog({
   const descriptionId = `${dialogId}-description`;
   const panelRef = useRef<HTMLDivElement>(null);
   const returnToRef = useRef<HTMLElement | null>(null);
-  const isSheet = variant === "sheet";
 
-  // Both surfaces are modal, so Tab never walks into the page behind them.
+  // The dialog is modal, so Tab never walks into the page behind it.
   useModalFocusTrap(open, panelRef);
-
-  const { offsetPx, isDragging } = useSheetDismissGesture({
-    enabled: open && isSheet,
-    onDismiss: onClose,
-    panelRef,
-  });
 
   // Register on the modal stack and freeze the page. The cleanup is also the
   // close path: it restores focus only when this dialog was the topmost one, so
@@ -163,13 +147,7 @@ export function Dialog({
   if (!open) return null;
 
   const header = (
-    <div
-      className={
-        isSheet
-          ? "flex items-start gap-3 pb-3"
-          : "flex items-start gap-3 border-b border-[var(--line)] px-5 py-4"
-      }
-    >
+    <div className="flex items-start gap-3 border-b border-[var(--line)] px-5 py-4">
       {icon ? (
         <span
           aria-hidden="true"
@@ -180,9 +158,7 @@ export function Dialog({
       ) : null}
       <div className="min-w-0 flex-1">
         <h2
-          className={`font-semibold text-[var(--ink-primary)] ${
-            isSheet ? "text-sm" : "text-base"
-          }`}
+          className="text-base font-semibold text-[var(--ink-primary)]"
           id={titleId}
         >
           {title}
@@ -223,82 +199,34 @@ export function Dialog({
       aria-describedby={description ? descriptionId : undefined}
       aria-labelledby={titleId}
       aria-modal="true"
-      className={
-        isSheet
-          ? "dialog-surface fixed inset-x-0 bottom-0 z-[70] max-h-[70dvh] touch-pan-y overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--line)] bg-[var(--surface)] px-5 pb-4 pt-2 shadow-2xl"
-          : `dialog-surface relative z-10 flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--surface)] shadow-2xl sm:max-h-[calc(100dvh-3rem)] ${SIZE_CLASSES[size]}`
-      }
-      data-enter={variant}
+      className={`dialog-surface relative z-10 flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--surface)] shadow-2xl sm:max-h-[calc(100dvh-3rem)] ${SIZE_CLASSES[size]}`}
       data-testid={testId}
       id={dialogId}
       ref={panelRef}
       role="dialog"
-      style={
-        isSheet
-          ? {
-              // `dvh` tracks the URL bar collapsing; `70vh` above is the
-              // fallback. The bottom padding clears the home indicator so the
-              // last control is never under the system gesture area.
-              maxHeight: "70dvh",
-              paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
-              transform: offsetPx > 0 ? `translateY(${offsetPx}px)` : undefined,
-              // No easing while a finger is on it; ease back when released.
-              transition: isDragging ? "none" : "transform 180ms ease-out",
-            }
-          : undefined
-      }
       tabIndex={-1}
     >
-      {isSheet ? (
-        /* Grabber — advertises that the sheet can be pulled down. */
-        <div aria-hidden="true" className="mb-2 flex justify-center">
-          <span className="h-1 w-10 rounded-full bg-[var(--ink-secondary)]/40" />
-        </div>
-      ) : null}
-
       {header}
 
-      {isSheet ? (
-        <>
-          <div className="pb-4">{children}</div>
-          {footer ? (
-            <div className="border-t border-[var(--line)] pt-3">{footer}</div>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
-            {children}
-          </div>
-          {footer ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] px-5 py-3">
-              {footer}
-            </div>
-          ) : null}
-        </>
-      )}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+        {children}
+      </div>
+
+      {footer ? (
+        <div className="flex flex-col gap-2 border-t border-[var(--line)] px-5 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
+          {footer}
+        </div>
+      ) : null}
     </div>
   );
 
   // Portalled to <body>: inline, a dialog inherits its trigger's stacking
   // context (the sticky playbar's, the layer that renders it), so a sibling
   // with a higher z-index — the phone dock, the header — paints over it.
-  const overlay = isSheet ? (
-    <>
-      {/* Dismissal by backdrop is a mouse/touch convenience: Escape is the
-          keyboard path, and both layouts have an explicit close button. The
-          sheet backdrop is `touch-none` so a swipe that misses it cannot chain
-          to the page behind. */}
-      <div
-        className="fixed inset-0 z-[60] touch-none overscroll-none bg-black/60 backdrop-blur-md"
-        data-testid={`${testId}-backdrop`}
-        onPointerDown={onClose}
-        style={{ opacity: sheetBackdropOpacity(offsetPx) }}
-      />
-      {panel}
-    </>
-  ) : (
+  const overlay = (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6">
+      {/* Dismissal by backdrop is a mouse/touch convenience: Escape is the
+          keyboard path, and the header has an explicit close button. */}
       <div
         className="absolute inset-0 bg-black/60 backdrop-blur-md"
         data-testid={`${testId}-backdrop`}

@@ -1387,7 +1387,6 @@ export function ReaderPage() {
                   playbackRate={playbackRate}
                   settings={settings}
                   showConveyorControls
-                  variant={isPhoneViewport ? "sheet" : "dialog"}
                 />
               }
               slots={now.slots}

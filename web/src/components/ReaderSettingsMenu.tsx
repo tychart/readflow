@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { PlaybackSpeedControl } from "../features/reader/PlaybackSpeedControl";
@@ -34,11 +34,6 @@ export interface ReaderSettingsMenuProps {
    */
   playbackRate: number;
   onPlaybackRateChange: (rate: number) => void;
-  /**
-   * `sheet` is the phone layout (bottom sheet, swipe down); `dialog` is the
-   * centered modal used from tablet widths up.
-   */
-  variant: "dialog" | "sheet";
   /**
    * Only render controls whose feature exists. Keeps the panel from offering a
    * switch that does nothing while a feature is still landing.
@@ -110,7 +105,33 @@ function ToggleRow({
 }
 
 /**
+ * Read a draft into a setting value, or null when it is not a usable number.
+ *
+ * Shared by the commit handler and the unmount flush so a typed value means the
+ * same thing in both places. Clamping here (rather than trusting the store) is
+ * what shows the user the value that was actually accepted.
+ */
+function parseNumberDraft(
+  text: string,
+  limits: { min: number; max: number },
+): number | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(limits.max, Math.max(limits.min, Math.round(parsed)));
+}
+
+/**
  * A clamped number field for the transport and streaming window.
+ *
+ * The input owns a draft string, so it can be emptied or half-typed while the
+ * committed value stays put: the setting changes on blur, Enter, or when the
+ * dialog unmounts (which is how Escape and a backdrop press close it, without
+ * ever firing a blur). Leaving it blank (or with something unparseable)
+ * restores the last committed number instead of silently snapping to the
+ * minimum, which is what a write-through input did when its empty string became
+ * `0`.
  *
  * Native number input on purpose: the page-wide playback shortcuts leave form
  * controls alone, so the arrows and typing behave normally here.
@@ -130,6 +151,34 @@ function NumberField({
   limits: { min: number; max: number };
   onChange: (value: number) => void;
 }) {
+  const [draft, setDraft] = useState(() => String(value));
+  const committedRef = useRef(value);
+
+  // Follow the committed value when it changes anywhere else (reset, an async
+  // store round-trip), without clobbering text that is still being typed.
+  if (value !== committedRef.current) {
+    committedRef.current = value;
+    setDraft(String(value));
+  }
+
+  const commit = useCallback(() => {
+    const next = parseNumberDraft(draft, limits);
+    if (next === null) {
+      // Empty or unparseable: put the last committed number back.
+      setDraft(String(value));
+      return;
+    }
+    // Show the clamped number even when the store already holds it.
+    setDraft(String(next));
+    if (next !== value) onChange(next);
+  }, [draft, limits, onChange, value]);
+
+  // Closing the dialog (Escape, backdrop, the X) can unmount the field without a
+  // blur, so flush the draft on the way out instead of losing the edit.
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []);
+
   return (
     <div className="flex items-center justify-between gap-3">
       <div className="min-w-0">
@@ -152,9 +201,13 @@ function NumberField({
         id={id}
         max={limits.max}
         min={limits.min}
-        onChange={(event) => onChange(Number(event.target.value))}
+        onBlur={commit}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commit();
+        }}
         type="number"
-        value={value}
+        value={draft}
       />
     </div>
   );
@@ -233,9 +286,8 @@ function GearIcon() {
 /**
  * Reader settings.
  *
- * A gear trigger that opens the shared `Dialog` (centered on tablet/desktop,
- * bottom sheet on phones). Both layouts render the same body, so the controls,
- * labels and persistence cannot diverge.
+ * A gear trigger that opens the shared `Dialog`. The same centered modal is
+ * used at every width, so the controls, labels and persistence cannot diverge.
  *
  * Controls are native `input`s on purpose: the page-wide playback shortcuts
  * leave form widgets alone, so a radio or checkbox keeps its own keyboard
@@ -247,7 +299,6 @@ export function ReaderSettingsMenu({
   onReset,
   playbackRate,
   onPlaybackRateChange,
-  variant,
   showConveyorControls,
 }: ReaderSettingsMenuProps) {
   const [open, setOpen] = useState(false);
@@ -310,7 +361,6 @@ export function ReaderSettingsMenu({
         size="lg"
         testId="reader-settings"
         title="Reader settings"
-        variant={variant}
       >
         <div className="grid items-start gap-3 sm:grid-cols-2">
           <DialogSection className="sm:col-span-2" title="Playback">
