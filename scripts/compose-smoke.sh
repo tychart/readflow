@@ -35,7 +35,7 @@ echo "==> starting $IMAGE with the fake provider (no GPU)"
 "$ENGINE" run -d --name "$CONTAINER" -p "${PORT}:8000" \
   -e READFLOW_TTS_PROVIDER=fake \
   -e READFLOW_SCHEDULER_AUTOSTART=false \
-  -e READFLOW_MEDIA_DIR=/app/server/.media \
+  -e READFLOW_MEDIA_DIR=/rendered-audio \
   "$IMAGE" >/dev/null
 
 echo "==> waiting for /health on 127.0.0.1:${PORT}"

@@ -56,14 +56,14 @@ services:
       READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-qwen}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
       # Rendered audio lives on a volume, not in the container's /tmp.
-      READFLOW_MEDIA_DIR: /app/server/.media
+      READFLOW_MEDIA_DIR: /rendered-audio
       HF_HOME: /home/readflow/.cache/huggingface
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:
       - hf-cache:/home/readflow/.cache/huggingface
       # Rendered audio: kept until the user purges it, so it must
       # outlive the container.
-      - media:/app/server/.media
+      - media:/rendered-audio
     # PyTorch's shared-memory transport uses /dev/shm, whose container default
     # is 64 MB. Same rootless-friendly 2 GB as compose.yml; no `ipc: host`.
     shm_size: "2gb"

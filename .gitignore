@@ -31,5 +31,9 @@ plans/
 # Local machine settings (compose overrides, dev HOST_URL, tokens).
 .env
 
+# Rendered audio for scripts/dev.sh (READFLOW_MEDIA_DIR). Local runtime state,
+# never committed: it is regenerable, machine-specific and can be gigabytes.
+/data/
+
 # Backup dumps (scripts/backup.sh).
 backups/

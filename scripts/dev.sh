@@ -599,8 +599,22 @@ start_api() {
   # here, once, instead of letting the child print a traceback into api.log.
   if [[ -z ${READFLOW_MEDIA_DIR:-} ]]; then
     die "READFLOW_MEDIA_DIR is not set — rendered audio must live on a durable path.
-  Add it to $ROOT/.env (see .env.example), e.g.
-    READFLOW_MEDIA_DIR=/tmp/readflow/media"
+  Add it to $ROOT/.env (see .env.example). Containers mount a volume at
+  /rendered-audio; a native run needs an absolute path you own, e.g.
+    READFLOW_MEDIA_DIR=$ROOT/data/rendered-audio"
+  fi
+  # /rendered-audio is a container mount point and does not exist on the host.
+  if ! mkdir -p "$READFLOW_MEDIA_DIR" 2>/dev/null || [[ ! -w $READFLOW_MEDIA_DIR ]]; then
+    die "READFLOW_MEDIA_DIR=$READFLOW_MEDIA_DIR cannot be written.
+  /rendered-audio only exists inside the container. For a native run use an
+  absolute path you own ($ROOT/data/ is gitignored):
+    READFLOW_MEDIA_DIR=$ROOT/data/rendered-audio"
+  fi
+  # A tmpfs root looks fine until the machine reboots, and then every rendered
+  # chunk is gone while the database still calls it WRITTEN.
+  if [[ $(findmnt -no FSTYPE --target "$READFLOW_MEDIA_DIR" 2>/dev/null) == tmpfs ]]; then
+    warn "READFLOW_MEDIA_DIR=$READFLOW_MEDIA_DIR is on tmpfs: a reboot deletes every rendered chunk."
+    hint "move it to a real filesystem, e.g. READFLOW_MEDIA_DIR=$ROOT/data/rendered-audio"
   fi
   if port_open "$api_port"; then
     api_foreign=1

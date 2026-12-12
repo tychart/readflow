@@ -15,7 +15,7 @@ ContainerName=readflow-api
 Network=readflow.network
 EnvironmentFile=%h/.config/readflow/readflow.env
 Environment=READFLOW_TTS_PROVIDER=qwen
-Environment=READFLOW_MEDIA_DIR=/app/server/.media
+Environment=READFLOW_MEDIA_DIR=/rendered-audio
 Environment=READFLOW_COOKIE_SECURE=auto
 Environment=HF_HOME=/home/readflow/.cache/huggingface
 # DATABASE_URL comes from readflow.env, e.g.
@@ -26,8 +26,11 @@ Environment=HF_HOME=/home/readflow/.cache/huggingface
 # workaround; a rootless install should not need the host's IPC namespace.
 ShmSize=2g
 # Model weights and rendered audio both outlive the container.
+# `/rendered-audio` is a dedicated mount point, not a subdirectory of the app:
+# rendered audio is data, and the image only owns the directory so a fresh
+# volume inherits its ownership for the container's own UID.
 Volume=readflow-hf-cache:/home/readflow/.cache/huggingface
-Volume=readflow-media:/app/server/.media
+Volume=readflow-media:/rendered-audio
 # Loopback only; `readflow-web` is the public entry point.
 PublishPort=127.0.0.1:8000:8000
 AddDevice=nvidia.com/gpu=all

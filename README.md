@@ -791,11 +791,14 @@ $READFLOW_MEDIA_DIR/jobs/<job-id>/chunks/
   init.mp4             (one per job)
 ```
 
-Set it to a bind mount or a named volume. There is deliberately no temp-dir
-fallback: `/tmp` is a tmpfs on most distributions and inside containers, so a
-reboot or a container recreate deletes the audio while the database still says
-the chunks are rendered — and startup reconciliation then re-renders the whole
-library.
+Set it to a bind mount or a named volume. compose and the quadlet unit mount
+their `media` volume at `/rendered-audio`; a native run should use an absolute
+path you own (this page assumes nothing about where that is). There is
+deliberately no temp-dir fallback: `/tmp` is a tmpfs on most distributions and
+inside containers, so a reboot or a container recreate deletes the audio while
+the database still says the chunks are rendered — and startup reconciliation
+then re-renders the whole library. `scripts/dev.sh` refuses a root it cannot
+write and warns when it resolves to tmpfs.
 
 Each file is written to a temporary name in the same directory, flushed, and
 renamed into place, so a file that exists is a file that is complete. Paths are

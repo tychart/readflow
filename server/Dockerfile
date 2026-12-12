@@ -94,8 +94,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 readflow \
     && mkdir -p /app/server /home/readflow/.cache/huggingface /tmp/readflow \
-       /app/server/.media \
-    && chown -R readflow:readflow /app /home/readflow /tmp/readflow
+       /rendered-audio \
+    && chown -R readflow:readflow /app /home/readflow /tmp/readflow /rendered-audio
 WORKDIR /app/server
 COPY --from=builder-cpu --chown=readflow:readflow /app/server/.venv /app/server/.venv
 COPY --chown=readflow:readflow app/ app/
@@ -134,8 +134,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 readflow \
     && mkdir -p /app/server /home/readflow/.cache/huggingface /tmp/readflow \
-       /app/server/.media \
-    && chown -R readflow:readflow /app /home/readflow /tmp/readflow
+       /rendered-audio \
+    && chown -R readflow:readflow /app /home/readflow /tmp/readflow /rendered-audio
 WORKDIR /app/server
 COPY --from=builder --chown=readflow:readflow /app/server/.venv /app/server/.venv
 COPY --chown=readflow:readflow app/ app/

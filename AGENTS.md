@@ -478,7 +478,9 @@ One clock, one wire format:
   unsetting `DATABASE_URL`). `stop --with-db` removes the container.
 - `compose.yml` / `compose.cpu.yml` run `pg` + `api` + `web`; Postgres has no
   published port, its volume is at `/var/lib/postgresql` (Postgres 18 layout),
-  and rendered audio lives on a `media` volume via `READFLOW_MEDIA_DIR`. The api
+  and rendered audio lives on a `media` volume mounted at `/rendered-audio`
+  (a dedicated mount point, never a subdirectory of the app) via
+  `READFLOW_MEDIA_DIR`. The api
   entrypoint runs `alembic upgrade head` before serving.
 - `deploy/quadlet/` has podman systemd units (pg/api/web + a private `readflow`
   network + a backup timer) and an install README. The network is what lets the
@@ -500,7 +502,12 @@ One clock, one wire format:
   extract; putting `COPY app/` first made every Python edit rebuild it.
 - **`READFLOW_MEDIA_DIR` is mandatory**, so anything that boots the image must
   set it — including `scripts/compose-smoke.sh`, which silently stopped
-  starting when the temp-dir fallback was removed.
+  starting when the temp-dir fallback was removed. Both compose files and the
+  quadlet unit mount the `media` volume at `/rendered-audio`; the image creates
+  and chowns that directory (UID 10001) so a fresh volume inherits an ownership
+  the api can actually write. Renaming the mount point is safe — media paths are
+  derived from `(job, index, version)` under the root, so the same volume
+  mounted elsewhere is still the same library.
 - **`/api/voices` requires a session**, so the smoke check asserts the voice
   files inside the image instead of calling the route (which only tested the
   auth gate).

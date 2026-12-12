@@ -103,11 +103,14 @@ jobs:
 
       - name: Start the api image (fake provider, real Postgres)
         run: |
+          # /rendered-audio is the production mount point (compose/quadlet mount
+          # the media volume there). Using it here proves the image creates and
+          # chowns it, so a fresh volume is writable by the api's own UID.
           docker run -d --name api --network host \
             -e DATABASE_URL=postgresql+psycopg://readflow:readflow@127.0.0.1:5432/readflow \
             -e READFLOW_TTS_PROVIDER=fake \
             -e READFLOW_SCHEDULER_AUTOSTART=false \
-            -e READFLOW_MEDIA_DIR=/tmp/readflow-media \
+            -e READFLOW_MEDIA_DIR=/rendered-audio \
             readflow-api:pr
 
       - name: Wait for /health

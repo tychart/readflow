@@ -54,8 +54,12 @@ it is recreated, and startup reconciliation would then requeue (and re-render)
 every chunk of every job.
 
 Set it to a bind mount or a named volume, for example:
-  READFLOW_MEDIA_DIR=/app/server/.media      (compose / quadlet)
-  READFLOW_MEDIA_DIR=/tmp/readflow/media     (local dev, on a real disk)
+  READFLOW_MEDIA_DIR=/rendered-audio        (compose / quadlet volume)
+  READFLOW_MEDIA_DIR=/srv/readflow/media    (native install, on a real disk)
+
+Anything under /tmp is wrong even when it works: a tmpfs /tmp is wiped at
+reboot, so every rendered chunk silently disappears and reconciliation has to
+render it all again.
 """
 
 
