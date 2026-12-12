@@ -434,8 +434,13 @@ export const api = {
    */
   getPreferences: () => request<UserPreferences>(apiPath("/preferences")),
 
-  /** Remembers the model/voice just picked in the create-job form. */
-  updatePreferences: (preferences: { model_id: string; voice_id: string }) =>
+  /** Partial update: only the provided fields change. */
+  updatePreferences: (preferences: {
+    model_id?: string;
+    voice_id?: string;
+    skip_back_seconds?: number;
+    skip_forward_seconds?: number;
+  }) =>
     request<UserPreferences>(apiPath("/preferences"), {
       method: "PUT",
       body: JSON.stringify(preferences),

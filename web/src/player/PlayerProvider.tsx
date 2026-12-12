@@ -92,7 +92,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     isAutoplayBlocked,
     isLoadingAudio,
     isReady,
-    isSecondsBehindRetainedAudio,
     isSecondsLoaded,
     isStreamPrimed,
     isWaitingForData,
@@ -103,7 +102,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     renderedDurationSeconds,
     requestUserGesturePlay,
     seekToSeconds,
-    seekWithinBuffered,
     setPlaybackRate,
   } = player;
 
@@ -112,21 +110,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     registerPlayerControls({
       seekToSeconds,
-      seekWithinBuffered,
       isSecondsLoaded,
-      isSecondsBehindRetainedAudio,
       setPlaybackRate,
       pausePlayback,
       requestUserGesturePlay,
     });
     return () => registerPlayerControls(null);
   }, [
-    isSecondsBehindRetainedAudio,
     isSecondsLoaded,
     pausePlayback,
     requestUserGesturePlay,
     seekToSeconds,
-    seekWithinBuffered,
     setPlaybackRate,
   ]);
 

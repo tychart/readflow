@@ -7,7 +7,7 @@ import {
   deriveTimelineSlots,
 } from "../features/reader/reader-model";
 import type { PlayerState } from "../lib/media-source";
-import type { Chunk, JobManifest } from "../types/api";
+import type { Chunk } from "../types/api";
 import type { TimelineSlotData } from "../types/timeline";
 import { usePlayerStore } from "./player-store";
 
@@ -197,14 +197,4 @@ export function useNowPlaying(): NowPlaying {
     playerState: state.playerState,
     writtenChunks,
   };
-}
-
-/** The chunks of the open chapter, for a surface that fetches their peaks. */
-export function useNowPlayingChunks(): Chunk[] {
-  return usePlayerStore((state) => state.chunks);
-}
-
-/** The init/manifest of the open chapter (unused slots stay referentially stable). */
-export function useNowPlayingManifest(): JobManifest | null {
-  return usePlayerStore((state) => state.manifest);
 }

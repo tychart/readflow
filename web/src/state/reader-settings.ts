@@ -42,13 +42,6 @@ export interface ReaderSettings {
    * "Reset to defaults" returns to).
    */
   playbackRate: number;
-  /**
-   * How far the skip controls move, in seconds, forward and back independently.
-   * They are the same controls everywhere (playbar, dock, mini-player, keyboard,
-   * lock screen), so this is the one place the step is decided.
-   */
-  skipBackSeconds: number;
-  skipForwardSeconds: number;
 }
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
@@ -59,26 +52,12 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   conveyorWindowSize: "auto",
   continuousPlay: true,
   playbackRate: 1,
-  skipBackSeconds: 10,
-  skipForwardSeconds: 10,
 };
 
 export const READER_SETTINGS_STORAGE_KEY = "readflow.reader-settings.v1";
 
 const MOTION_MODES: readonly MotionMode[] = ["auto", "reduced", "always"];
 const WINDOW_SIZES: readonly ConveyorWindowSize[] = ["auto", 3, 4, 5];
-/** Bounds for a skip step, in seconds. */
-export const SKIP_SECONDS_MIN = 1;
-export const SKIP_SECONDS_MAX = 120;
-
-/** Coerce a stored/untrusted skip step into the supported range. */
-export function sanitizeSkipSeconds(raw: unknown, fallback: number): number {
-  const numeric = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(numeric)) return fallback;
-  return Math.round(
-    Math.min(SKIP_SECONDS_MAX, Math.max(SKIP_SECONDS_MIN, numeric)),
-  );
-}
 
 /** Coerce a stored/untrusted playback speed into the supported range. */
 export function sanitizePlaybackRate(raw: unknown): number {
@@ -123,14 +102,6 @@ export function sanitizeReaderSettings(raw: unknown): ReaderSettings {
         ? value.continuousPlay
         : DEFAULT_READER_SETTINGS.continuousPlay,
     playbackRate: sanitizePlaybackRate(value.playbackRate),
-    skipBackSeconds: sanitizeSkipSeconds(
-      value.skipBackSeconds,
-      DEFAULT_READER_SETTINGS.skipBackSeconds,
-    ),
-    skipForwardSeconds: sanitizeSkipSeconds(
-      value.skipForwardSeconds,
-      DEFAULT_READER_SETTINGS.skipForwardSeconds,
-    ),
   };
 }
 

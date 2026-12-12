@@ -45,6 +45,14 @@ users = sa.Table(
     sa.Column("created_at", TIMESTAMP, nullable=False),
     sa.Column("preferred_model_id", sa.Text, nullable=True),
     sa.Column("preferred_voice_id", sa.Text, nullable=True),
+    # Per-user skip steps (seconds). Server defaults keep existing rows valid.
+    sa.Column("skip_back_seconds", sa.Integer, nullable=False, server_default=sa.text("10")),
+    sa.Column(
+        "skip_forward_seconds",
+        sa.Integer,
+        nullable=False,
+        server_default=sa.text("10"),
+    ),
 )
 
 sessions = sa.Table(

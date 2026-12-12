@@ -90,9 +90,7 @@ const IDLE_OUTPUTS: PlayerOutputs = {
 /** Imperative player commands, registered by the provider that owns the hook. */
 export interface PlayerControls {
   seekToSeconds(seconds: number): void;
-  seekWithinBuffered(seconds: number): number | null;
   isSecondsLoaded(seconds: number): boolean;
-  isSecondsBehindRetainedAudio(seconds: number): boolean;
   setPlaybackRate(rate: number): void;
   pausePlayback(): void;
   requestUserGesturePlay(): Promise<unknown>;
@@ -441,20 +439,8 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
  * controls (e.g. in a component test that mounts only a consumer).
  */
 
-export function playerSeekToSeconds(seconds: number): void {
-  getPlayerControls()?.seekToSeconds(seconds);
-}
-
-export function playerSeekWithinBuffered(seconds: number): number | null {
-  return getPlayerControls()?.seekWithinBuffered(seconds) ?? null;
-}
-
 export function playerIsSecondsLoaded(seconds: number): boolean {
   return getPlayerControls()?.isSecondsLoaded(seconds) ?? false;
-}
-
-export function playerIsSecondsBehindRetainedAudio(seconds: number): boolean {
-  return getPlayerControls()?.isSecondsBehindRetainedAudio(seconds) ?? false;
 }
 
 export function playerPause(): void {

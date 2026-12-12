@@ -55,6 +55,19 @@ export async function mockAuthenticatedSession(
   await page.route("**/api/auth/logout", async (route) => {
     await route.fulfill({ status: 204, body: "" });
   });
+  // The account's preferences are fetched once per signed-in session (the skip
+  // steps come from there). Stub them here so no spec has to remember, and so
+  // an unmocked request can never hit a real API and 401 the session away.
+  await page.route("**/api/preferences", async (route) => {
+    await route.fulfill({
+      json: {
+        model_id: null,
+        voice_id: null,
+        skip_back_seconds: 10,
+        skip_forward_seconds: 10,
+      },
+    });
+  });
   await page.route("**/api/admin/users", async (route) => {
     if (route.request().method() === "POST") {
       options.onCreateUser?.(parseJson(route));

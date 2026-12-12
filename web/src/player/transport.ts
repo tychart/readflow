@@ -11,6 +11,7 @@ import {
   chapterByJobId,
   jobSecondsForStreamSeconds,
   type PlaylistChapter,
+  playlistDurationSeconds,
 } from "./playlist";
 
 /**
@@ -142,11 +143,8 @@ export function skipPlaybackBy(deltaSeconds: number): void {
 
   const targetStream = state.currentTimeSeconds + deltaSeconds;
   const first = state.chapters[0];
-  const last = state.chapters.at(-1);
   const playlistStart = first?.streamStartSeconds ?? 0;
-  const playlistEnd = last
-    ? last.streamStartSeconds + last.durationSeconds
-    : playlistStart;
+  const playlistEnd = playlistDurationSeconds(state.chapters);
 
   if (targetStream < playlistStart) {
     // Before the audio this stream holds. That is either an earlier part of the

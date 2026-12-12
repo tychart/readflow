@@ -29,6 +29,7 @@ import { MiniPlayer } from "../player/MiniPlayer";
 import { PlayerProvider } from "../player/PlayerProvider";
 import { registerPlayerNavigate, usePlayerStore } from "../player/player-store";
 import { pwaUpdates } from "../pwa/updates";
+import { hydrateSkipSteps } from "../state/skip-steps";
 import { useAppStore } from "../state/store";
 import type { WebSocketStatus } from "../types/events";
 import { AuthGate } from "./auth/AuthGate";
@@ -137,6 +138,11 @@ function Shell() {
   const isAdmin = useAuth().user?.is_admin === true;
   const hasPlayer = usePlayerStore((state) => state.job !== null);
   const isAuthenticated = useAuth().phase === "authenticated";
+  // The skip steps are account preferences (the player reads them from the
+  // account store), so they are loaded once per signed-in session.
+  useEffect(() => {
+    if (isAuthenticated) void hydrateSkipSteps();
+  }, [isAuthenticated]);
   // The reader owns its full playbar; every other route gets the mini-player.
   // A signed-out tab shows neither: the player is cleared on logout, and the
   // login/setup screens are the only thing on screen.

@@ -656,13 +656,19 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
     ) -> UserPreferencesResponse:
-        """The user's remembered create-job model/voice.
+        """The user's account preferences.
 
-        `null` fields mean nothing has been chosen yet, so the create form falls
-        back to the resident (GPU) model/voice and then the app defaults.
+        `null` model/voice mean nothing has been chosen yet, so the create form
+        falls back to the resident (GPU) model/voice and then the app defaults.
+        The skip steps always have a value.
         """
         preferences = await user.preferences.get()
-        return UserPreferencesResponse(model_id=preferences.model_id, voice_id=preferences.voice_id)
+        return UserPreferencesResponse(
+            model_id=preferences.model_id,
+            voice_id=preferences.voice_id,
+            skip_back_seconds=preferences.skip_back_seconds,
+            skip_forward_seconds=preferences.skip_forward_seconds,
+        )
 
     @router.put("/preferences", response_model=UserPreferencesResponse)
     async def update_preferences(
@@ -670,16 +676,31 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
     ) -> UserPreferencesResponse:
-        """Remember the model/voice just picked, so the next job starts there."""
-        _reject_unsupported_model(request.model_id)
-        try:
-            app_services.voice_registry.get_voice(request.voice_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        preferences = await user.preferences.remember(
-            model_id=request.model_id, voice_id=request.voice_id
+        """Store the fields that were provided.
+
+        The create form remembers the model/voice it just used; the reader
+        settings store the skip steps. Validation happens before any write, so a
+        payload with one bad field changes nothing.
+        """
+        if request.model_id is not None:
+            _reject_unsupported_model(request.model_id)
+        if request.voice_id is not None:
+            try:
+                app_services.voice_registry.get_voice(request.voice_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        preferences = await user.preferences.update(
+            model_id=request.model_id,
+            voice_id=request.voice_id,
+            skip_back_seconds=request.skip_back_seconds,
+            skip_forward_seconds=request.skip_forward_seconds,
         )
-        return UserPreferencesResponse(model_id=preferences.model_id, voice_id=preferences.voice_id)
+        return UserPreferencesResponse(
+            model_id=preferences.model_id,
+            voice_id=preferences.voice_id,
+            skip_back_seconds=preferences.skip_back_seconds,
+            skip_forward_seconds=preferences.skip_forward_seconds,
+        )
 
     @router.get("/status", response_model=RuntimeStatusResponse)
     async def get_runtime_status(

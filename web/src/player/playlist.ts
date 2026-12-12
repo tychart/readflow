@@ -129,17 +129,6 @@ export function chapterByJobId(
   return chapters.find((chapter) => chapter.jobId === jobId) ?? null;
 }
 
-/** Chapter-timeline seconds → stream seconds. */
-export function streamSecondsForJobSeconds(
-  chapter: PlaylistChapter,
-  jobSeconds: number,
-): number {
-  return (
-    chapter.streamStartSeconds +
-    Math.max(0, jobSeconds - chapter.audioStartSeconds)
-  );
-}
-
 /** Stream seconds → chapter-timeline seconds. */
 export function jobSecondsForStreamSeconds(
   chapter: PlaylistChapter,

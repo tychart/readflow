@@ -41,6 +41,10 @@ class User:
     # chosen" and the form falls back to the resident (GPU) choice.
     preferred_model_id: str | None = None
     preferred_voice_id: str | None = None
+    # How far the skip controls move, per user (so the same account behaves the
+    # same on every device). Seconds; kept in step with the player's clamps.
+    skip_back_seconds: int = 10
+    skip_forward_seconds: int = 10
 
 
 @dataclass(slots=True)

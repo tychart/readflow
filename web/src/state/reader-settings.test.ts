@@ -49,8 +49,6 @@ describe("sanitizeReaderSettings", () => {
         conveyorWindowSize: 5,
         continuousPlay: false,
         playbackRate: 1.5,
-        skipBackSeconds: 15,
-        skipForwardSeconds: 30,
       }),
     ).toEqual({
       motionMode: "always",
@@ -60,18 +58,13 @@ describe("sanitizeReaderSettings", () => {
       conveyorWindowSize: 5,
       continuousPlay: false,
       playbackRate: 1.5,
-      skipBackSeconds: 15,
-      skipForwardSeconds: 30,
     });
   });
 
-  test("clamps skip steps and falls back field by field", () => {
+  test("ignores unknown fields, including the account-level skip steps", () => {
     expect(
-      sanitizeReaderSettings({ skipBackSeconds: 0, skipForwardSeconds: 999 }),
-    ).toMatchObject({ skipBackSeconds: 1, skipForwardSeconds: 120 });
-    expect(
-      sanitizeReaderSettings({ skipBackSeconds: "no", skipForwardSeconds: 20 }),
-    ).toMatchObject({ skipBackSeconds: 10, skipForwardSeconds: 20 });
+      sanitizeReaderSettings({ skipBackSeconds: 15, skipForwardSeconds: 30 }),
+    ).toEqual(DEFAULT_READER_SETTINGS);
     expect(
       sanitizeReaderSettings({ conveyorWindowSize: 3 }).conveyorWindowSize,
     ).toBe(3);

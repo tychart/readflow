@@ -21,6 +21,7 @@ import {
 } from "../../hooks/useReaderSettings";
 import { useRuntimeStatus } from "../../hooks/useRuntimeStatus";
 import { useScrollProgressVar } from "../../hooks/useScrollProgress";
+import { useSkipSteps } from "../../hooks/useSkipSteps";
 import { ApiError, api } from "../../lib/api";
 import { buildId } from "../../lib/build-info";
 import { modelLabel } from "../../lib/models";
@@ -226,6 +227,7 @@ export function ReaderPage() {
 
   // Device-local reader preferences (jump controls, conveyor, motion).
   const settings = useReaderSettings();
+  const skipSteps = useSkipSteps();
   const motion = useReaderMotion();
 
   // ── Derived data ────────────────────────────────────────
@@ -975,10 +977,7 @@ export function ReaderPage() {
   usePlaybackShortcuts({
     togglePlay: handleTogglePlay,
     skipBy: handleSkip,
-    skipSteps: {
-      backSeconds: settings.skipBackSeconds,
-      forwardSeconds: settings.skipForwardSeconds,
-    },
+    skipSteps,
     previousJob: previousJobId ? () => openJobById(previousJobId) : undefined,
     nextJob: nextJobId ? () => openJobById(nextJobId) : undefined,
   });

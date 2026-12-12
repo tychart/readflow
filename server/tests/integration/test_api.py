@@ -142,18 +142,47 @@ async def test_create_job_preferences_default_to_unset(client):
     response = await client.get("/api/preferences")
 
     assert response.status_code == 200
-    assert response.json() == {"model_id": None, "voice_id": None}
+    assert response.json() == {
+        "model_id": None,
+        "voice_id": None,
+        "skip_back_seconds": 10,
+        "skip_forward_seconds": 10,
+    }
 
 
 async def test_user_preferences_round_trip(client):
-    """The create form's last selection is remembered per user."""
+    """The account's model/voice and skip steps are remembered."""
     payload = {"model_id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "voice_id": "howard"}
 
     updated = await client.put("/api/preferences", json=payload)
 
     assert updated.status_code == 200
-    assert updated.json() == payload
-    assert (await client.get("/api/preferences")).json() == payload
+    assert updated.json() == {
+        **payload,
+        "skip_back_seconds": 10,
+        "skip_forward_seconds": 10,
+    }
+    # A partial update only touches what it names.
+    steps = await client.put(
+        "/api/preferences", json={"skip_back_seconds": 15, "skip_forward_seconds": 30}
+    )
+    assert steps.status_code == 200
+    assert (await client.get("/api/preferences")).json() == {
+        **payload,
+        "skip_back_seconds": 15,
+        "skip_forward_seconds": 30,
+    }
+
+
+async def test_user_preferences_reject_out_of_range_skip_steps(client):
+    for payload in (
+        {"skip_back_seconds": 0},
+        {"skip_forward_seconds": 121},
+    ):
+        response = await client.put("/api/preferences", json=payload)
+        assert response.status_code == 422
+    # Nothing was stored.
+    assert (await client.get("/api/preferences")).json()["skip_back_seconds"] == 10
 
 
 async def test_user_preferences_reject_unknown_model_or_voice(client):
@@ -172,10 +201,8 @@ async def test_user_preferences_reject_unknown_model_or_voice(client):
     assert unknown_model.status_code == 400
     assert unknown_voice.status_code == 404
     # A rejected request stores nothing.
-    assert (await client.get("/api/preferences")).json() == {
-        "model_id": None,
-        "voice_id": None,
-    }
+    stored = (await client.get("/api/preferences")).json()
+    assert (stored["model_id"], stored["voice_id"]) == (None, None)
 
 
 async def test_admin_config_exposes_residency_knobs(client, services):

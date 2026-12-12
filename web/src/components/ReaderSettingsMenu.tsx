@@ -7,19 +7,23 @@ import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { usePlaybackBuffer } from "../hooks/usePlaybackBuffer";
 import { playbackShortcutGuide } from "../hooks/usePlaybackShortcuts";
 import { useSheetDismissGesture } from "../hooks/useSheetDismissGesture";
+import { useSkipSteps } from "../hooks/useSkipSteps";
 import { buildId } from "../lib/build-info";
 import { sheetBackdropOpacity } from "../lib/sheet-gesture";
 import {
   PLAYBACK_BUFFER_LIMITS,
   setPlaybackBuffer,
 } from "../state/playback-buffer";
+import type {
+  ConveyorWindowSize,
+  MotionMode,
+  ReaderSettings,
+} from "../state/reader-settings";
 import {
-  type ConveyorWindowSize,
-  type MotionMode,
-  type ReaderSettings,
   SKIP_SECONDS_MAX,
   SKIP_SECONDS_MIN,
-} from "../state/reader-settings";
+  saveSkipSteps,
+} from "../state/skip-steps";
 
 /* ── Types ────────────────────────────────────────────────── */
 
@@ -207,6 +211,7 @@ export function ReaderSettingsMenu({
 }: ReaderSettingsMenuProps) {
   const [open, setOpen] = useState(false);
   const buffer = usePlaybackBuffer();
+  const skipSteps = useSkipSteps();
   const onBufferChange = useCallback(
     (patch: Partial<{ aheadChunks: number; behindChunks: number }>) =>
       setPlaybackBuffer(patch),
@@ -395,10 +400,7 @@ export function ReaderSettingsMenu({
           Keyboard shortcuts
         </p>
         <dl className="mt-1.5 space-y-1" data-testid="shortcut-guide">
-          {playbackShortcutGuide({
-            backSeconds: settings.skipBackSeconds,
-            forwardSeconds: settings.skipForwardSeconds,
-          }).map((entry) => (
+          {playbackShortcutGuide(skipSteps).map((entry) => (
             <div
               className="flex items-baseline justify-between gap-3"
               key={entry.keys}
@@ -418,21 +420,23 @@ export function ReaderSettingsMenu({
         <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
           Skip steps
         </p>
+        {/* Account-level (stored with the user), not device-local: the same
+            listener gets the same transport in every browser. */}
         <NumberField
-          description="Seconds the back control moves (← / J)."
+          description="Seconds the back control moves (← / J). Saved to your account."
           id={`${panelId}-skip-back`}
           label="Back"
           limits={{ min: SKIP_SECONDS_MIN, max: SKIP_SECONDS_MAX }}
-          onChange={(skipBackSeconds) => onChange({ skipBackSeconds })}
-          value={settings.skipBackSeconds}
+          onChange={(backSeconds) => void saveSkipSteps({ backSeconds })}
+          value={skipSteps.backSeconds}
         />
         <NumberField
-          description="Seconds the forward control moves (→ / L)."
+          description="Seconds the forward control moves (→ / L). Saved to your account."
           id={`${panelId}-skip-forward`}
           label="Forward"
           limits={{ min: SKIP_SECONDS_MIN, max: SKIP_SECONDS_MAX }}
-          onChange={(skipForwardSeconds) => onChange({ skipForwardSeconds })}
-          value={settings.skipForwardSeconds}
+          onChange={(forwardSeconds) => void saveSkipSteps({ forwardSeconds })}
+          value={skipSteps.forwardSeconds}
         />
       </section>
 

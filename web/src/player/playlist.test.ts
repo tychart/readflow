@@ -9,7 +9,6 @@ import {
   jobSecondsForStreamSeconds,
   type PlaylistChapter,
   playlistDurationSeconds,
-  streamSecondsForJobSeconds,
 } from "./playlist";
 
 function chunk(index: number, duration = 4): Chunk {
@@ -87,13 +86,11 @@ describe("chapterAtStreamSeconds", () => {
 describe("chapter/stream position mapping", () => {
   test("maps a resumed first chapter (positive offset)", () => {
     const resumed = chapter("a", 2, { audioStartSeconds: 20 });
-    expect(streamSecondsForJobSeconds(resumed, 24)).toBe(4);
     expect(jobSecondsForStreamSeconds(resumed, 4)).toBe(24);
   });
 
   test("maps an appended chapter (its stream start follows the previous one)", () => {
     const [, second] = chainChapters([chapter("a", 2), chapter("b", 2)]);
-    expect(streamSecondsForJobSeconds(second, 4)).toBe(12);
     expect(jobSecondsForStreamSeconds(second, 12)).toBe(4);
   });
 });

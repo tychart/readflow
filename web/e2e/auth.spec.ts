@@ -55,7 +55,14 @@ test("a deep link returns to the requested page after login", async ({
     await route.fulfill({ json: [] });
   });
   await page.route("**/api/preferences", async (route) => {
-    await route.fulfill({ json: { model_id: null, voice_id: null } });
+    await route.fulfill({
+      json: {
+        model_id: null,
+        voice_id: null,
+        skip_back_seconds: 10,
+        skip_forward_seconds: 10,
+      },
+    });
   });
 
   await page.goto("/trash");

@@ -24,7 +24,7 @@ function status(overrides: Partial<RuntimeStatus> = {}): RuntimeStatus {
 
 function mockApi(
   statusBody: RuntimeStatus | null,
-  preferencesBody: UserPreferences | null = null,
+  preferencesBody: Partial<UserPreferences> | null = null,
 ) {
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -35,7 +35,17 @@ function mockApi(
       return { ok: true, json: async () => statusBody };
     }
     if (url.endsWith("/api/preferences")) {
-      return { ok: true, json: async () => preferencesBody };
+      // The account's skip steps always exist; a fixture only cares about the
+      // model/voice it is testing.
+      return {
+        ok: true,
+        json: async () =>
+          preferencesBody && {
+            skip_back_seconds: 10,
+            skip_forward_seconds: 10,
+            ...preferencesBody,
+          },
+      };
     }
     return { ok: true, json: async (): Promise<null> => null };
   }) as unknown as typeof fetch;

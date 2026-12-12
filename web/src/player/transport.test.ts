@@ -56,12 +56,10 @@ let loaded = true;
 function installControls(overrides: { loaded?: boolean } = {}) {
   loaded = overrides.loaded ?? true;
   registerPlayerControls({
-    isSecondsBehindRetainedAudio: vi.fn(() => false),
     isSecondsLoaded: vi.fn(() => loaded),
     pausePlayback: vi.fn(),
     requestUserGesturePlay: vi.fn(async () => true),
     seekToSeconds: vi.fn(),
-    seekWithinBuffered: vi.fn(() => null),
     setPlaybackRate: vi.fn(),
   });
 }

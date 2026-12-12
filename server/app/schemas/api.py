@@ -112,15 +112,21 @@ class UpdateVoiceRequest(BaseModel):
 
 
 class UserPreferencesResponse(BaseModel):
-    """Remembered create-job selections (null until the user has chosen)."""
+    """Per-user preferences (model/voice null until the user has chosen)."""
 
     model_id: str | None = None
     voice_id: str | None = None
+    skip_back_seconds: int
+    skip_forward_seconds: int
 
 
 class UserPreferencesUpdateRequest(BaseModel):
-    model_id: str
-    voice_id: str
+    """Partial update: only the provided fields change."""
+
+    model_id: str | None = None
+    voice_id: str | None = None
+    skip_back_seconds: int | None = Field(default=None, ge=1, le=120)
+    skip_forward_seconds: int | None = Field(default=None, ge=1, le=120)
 
 
 class ChunkReprocessRequest(BaseModel):

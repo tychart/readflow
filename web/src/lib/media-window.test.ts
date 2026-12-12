@@ -5,111 +5,11 @@ import {
   chunkWindowBehindSeconds,
   isSecondsBuffered,
   isSecondsEvicted,
-  needsWindowFill,
-  resolveAppendWindowEnd,
   resolveEvictionRange,
   type SecondsRange,
-  STREAM_WINDOW_AHEAD_SECONDS,
   STREAM_WINDOW_EMERGENCY_KEEP_BEHIND_SECONDS,
   STREAM_WINDOW_KEEP_BEHIND_SECONDS,
-  STREAM_WINDOW_REFILL_SECONDS,
 } from "./media-window";
-
-describe("resolveAppendWindowEnd", () => {
-  test("keeps the configured lookahead ahead of the playhead", () => {
-    expect(
-      resolveAppendWindowEnd({ playheadSeconds: 0, pendingSeekSeconds: null }),
-    ).toBe(STREAM_WINDOW_AHEAD_SECONDS);
-    expect(
-      resolveAppendWindowEnd({
-        playheadSeconds: 100,
-        pendingSeekSeconds: null,
-      }),
-    ).toBe(100 + STREAM_WINDOW_AHEAD_SECONDS);
-  });
-
-  test("never buffers a negative start", () => {
-    expect(
-      resolveAppendWindowEnd({ playheadSeconds: -5, pendingSeekSeconds: null }),
-    ).toBe(STREAM_WINDOW_AHEAD_SECONDS);
-  });
-
-  test("stretches just past a pending seek the playhead has not reached", () => {
-    // One second past the target: chunks are selected by their start time, so
-    // the chunk that *contains* the target has to be included.
-    expect(
-      resolveAppendWindowEnd({ playheadSeconds: 0, pendingSeekSeconds: 500 }),
-    ).toBe(501);
-    expect(
-      resolveAppendWindowEnd({ playheadSeconds: 0, pendingSeekSeconds: 10 }),
-    ).toBe(STREAM_WINDOW_AHEAD_SECONDS);
-  });
-});
-
-describe("needsWindowFill", () => {
-  test("fills a brand new stream", () => {
-    expect(
-      needsWindowFill({
-        playheadSeconds: 0,
-        bufferedUntilSeconds: 0,
-        pendingSeekSeconds: null,
-      }),
-    ).toBe(true);
-  });
-
-  test("stays quiet while the lookahead is still full", () => {
-    expect(
-      needsWindowFill({
-        playheadSeconds: 100,
-        bufferedUntilSeconds: 100 + STREAM_WINDOW_AHEAD_SECONDS,
-        pendingSeekSeconds: null,
-      }),
-    ).toBe(false);
-  });
-
-  test("tops up once the lookahead falls below the refill threshold", () => {
-    const refillBoundary =
-      STREAM_WINDOW_AHEAD_SECONDS - STREAM_WINDOW_REFILL_SECONDS;
-    expect(
-      needsWindowFill({
-        playheadSeconds: 100,
-        bufferedUntilSeconds: 100 + refillBoundary,
-        pendingSeekSeconds: null,
-      }),
-    ).toBe(false);
-    expect(
-      needsWindowFill({
-        playheadSeconds: 100,
-        bufferedUntilSeconds: 100 + refillBoundary - 1,
-        pendingSeekSeconds: null,
-      }),
-    ).toBe(true);
-  });
-
-  test("fills even a full lookahead when the pending seek has not arrived", () => {
-    expect(
-      needsWindowFill({
-        playheadSeconds: 0,
-        bufferedUntilSeconds: 0,
-        pendingSeekSeconds: 30,
-      }),
-    ).toBe(true);
-    expect(
-      needsWindowFill({
-        playheadSeconds: 0,
-        bufferedUntilSeconds: 10,
-        pendingSeekSeconds: 30,
-      }),
-    ).toBe(true);
-    expect(
-      needsWindowFill({
-        playheadSeconds: 0,
-        bufferedUntilSeconds: 30,
-        pendingSeekSeconds: null,
-      }),
-    ).toBe(true);
-  });
-});
 
 describe("resolveEvictionRange", () => {
   test("never evicts at the start of a stream", () => {

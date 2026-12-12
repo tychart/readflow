@@ -1,4 +1,4 @@
-import { useReaderSettings } from "../hooks/useReaderSettings";
+import { useSkipSteps } from "../hooks/useSkipSteps";
 import { PlayButton, SkipButton } from "./PlaybackButtons";
 
 export interface TransportControlsProps {
@@ -39,14 +39,14 @@ export function TransportControls({
   onPause,
   onSkip,
 }: TransportControlsProps) {
-  const { skipBackSeconds, skipForwardSeconds } = useReaderSettings();
+  const { backSeconds, forwardSeconds } = useSkipSteps();
   return (
     <div className="flex shrink-0 items-center" style={{ gap }}>
       <SkipButton
         direction="back"
         iconSize={skipIconSize}
-        onClick={() => onSkip(-skipBackSeconds)}
-        seconds={skipBackSeconds}
+        onClick={() => onSkip(-backSeconds)}
+        seconds={backSeconds}
         shortcut="←"
         size={skipButtonSize}
       />
@@ -62,8 +62,8 @@ export function TransportControls({
       <SkipButton
         direction="forward"
         iconSize={skipIconSize}
-        onClick={() => onSkip(skipForwardSeconds)}
-        seconds={skipForwardSeconds}
+        onClick={() => onSkip(forwardSeconds)}
+        seconds={forwardSeconds}
         shortcut="→"
         size={skipButtonSize}
       />

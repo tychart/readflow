@@ -1,5 +1,9 @@
 import { useEffect, useRef } from "react";
 
+import { DEFAULT_SKIP_STEPS, type SkipSteps } from "../state/skip-steps";
+
+export type { SkipSteps };
+
 /**
  * Page-wide playback keyboard shortcuts.
  *
@@ -37,18 +41,6 @@ export function playbackShortcutGuide(
     { keys: "[ / ]", action: "Previous or next job in the folder" },
   ];
 }
-
-/** The skip steps a listener configured (forward/back independently). */
-export interface SkipSteps {
-  backSeconds: number;
-  forwardSeconds: number;
-}
-
-/** Fallback when a caller has no settings yet (tests, non-reader surfaces). */
-export const DEFAULT_SKIP_STEPS: SkipSteps = {
-  backSeconds: 10,
-  forwardSeconds: 10,
-};
 
 export interface PlaybackShortcutKeyEvent {
   key: string;

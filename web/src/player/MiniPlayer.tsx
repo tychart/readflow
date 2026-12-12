@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 
-import { useReaderSettings } from "../hooks/useReaderSettings";
+import { useSkipSteps } from "../hooks/useSkipSteps";
 import { formatClock } from "../lib/format";
 import { useNowPlaying } from "./now-playing";
 import {
@@ -19,7 +19,7 @@ import {
  */
 export function MiniPlayer() {
   const now = useNowPlaying();
-  const { skipBackSeconds, skipForwardSeconds } = useReaderSettings();
+  const { backSeconds, forwardSeconds } = useSkipSteps();
 
   if (!now.jobId) return null;
 
@@ -66,12 +66,12 @@ export function MiniPlayer() {
         </button>
 
         <button
-          aria-label={`Back ${skipBackSeconds} seconds`}
+          aria-label={`Back ${backSeconds} seconds`}
           className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)] sm:flex"
-          onClick={() => skipPlaybackBy(-skipBackSeconds)}
+          onClick={() => skipPlaybackBy(-backSeconds)}
           type="button"
         >
-          −{skipBackSeconds}
+          −{backSeconds}
         </button>
 
         <Link
@@ -109,12 +109,12 @@ export function MiniPlayer() {
         </Link>
 
         <button
-          aria-label={`Forward ${skipForwardSeconds} seconds`}
+          aria-label={`Forward ${forwardSeconds} seconds`}
           className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)] sm:flex"
-          onClick={() => skipPlaybackBy(skipForwardSeconds)}
+          onClick={() => skipPlaybackBy(forwardSeconds)}
           type="button"
         >
-          +{skipForwardSeconds}
+          +{forwardSeconds}
         </button>
       </div>
     </aside>

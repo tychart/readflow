@@ -122,6 +122,8 @@ def user_row(user: User) -> dict[str, Any]:
         "created_at": to_datetime(user.created_at),
         "preferred_model_id": user.preferred_model_id,
         "preferred_voice_id": user.preferred_voice_id,
+        "skip_back_seconds": user.skip_back_seconds,
+        "skip_forward_seconds": user.skip_forward_seconds,
     }
 
 
@@ -136,6 +138,8 @@ def user_from_row(row: Mapping[str, Any]) -> User:
         created_at=from_datetime(row["created_at"]),
         preferred_model_id=row["preferred_model_id"],
         preferred_voice_id=row["preferred_voice_id"],
+        skip_back_seconds=row["skip_back_seconds"],
+        skip_forward_seconds=row["skip_forward_seconds"],
     )
 
 

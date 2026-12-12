@@ -19,21 +19,8 @@
  * a browser media stack.
  */
 
-/** How much audio to keep buffered ahead of the playhead. */
-export const STREAM_WINDOW_AHEAD_SECONDS = 240;
 /** How much played audio to keep behind the playhead so skips stay instant. */
 export const STREAM_WINDOW_KEEP_BEHIND_SECONDS = 120;
-/**
- * Top the window up once less than this remains ahead. Refilling in steps
- * (rather than chunk-by-chunk on every tick) keeps append churn low.
- */
-export const STREAM_WINDOW_REFILL_SECONDS = 30;
-/**
- * A pending seek needs the chunk that *contains* its target, and chunks are
- * selected by their start time — so the window has to reach one second past the
- * target, not exactly to it.
- */
-export const STREAM_WINDOW_SEEK_LOOKAHEAD_SECONDS = 1;
 /**
  * When the browser reports a buffer quota error we free aggressively: everything
  * except the last few seconds the listener is about to hear.
@@ -46,17 +33,6 @@ const EPSILON_SECONDS = STREAM_WINDOW_EPSILON_SECONDS;
 export interface SecondsRange {
   start: number;
   end: number;
-}
-
-export interface WindowFillInput {
-  playheadSeconds: number;
-  bufferedUntilSeconds: number;
-  /** Stream-normalized target of a seek that has not been applied yet. */
-  pendingSeekSeconds: number | null;
-  /** Override for the lookahead (the listener's chunk-count setting). */
-  aheadSeconds?: number;
-  /** How far below the lookahead a refill starts (defaults to the constant). */
-  refillSeconds?: number;
 }
 
 /**
@@ -109,47 +85,11 @@ export function chunkWindowBehindSeconds(
  * plus the lookahead; a pending seek extends it so the seek's own chunk is
  * fetched even before the playhead reaches that part of the stream.
  */
-export function resolveAppendWindowEnd({
-  playheadSeconds,
-  pendingSeekSeconds,
-  aheadSeconds = STREAM_WINDOW_AHEAD_SECONDS,
-}: Pick<
-  WindowFillInput,
-  "playheadSeconds" | "pendingSeekSeconds" | "aheadSeconds"
->): number {
-  const aheadEnd = Math.max(0, playheadSeconds) + aheadSeconds;
-  if (pendingSeekSeconds === null) {
-    return aheadEnd;
-  }
-  return Math.max(
-    aheadEnd,
-    pendingSeekSeconds + STREAM_WINDOW_SEEK_LOOKAHEAD_SECONDS,
-  );
-}
-
 /**
  * True when the window is worth topping up: either the audio ahead has dropped
  * below the refill threshold, or a pending seek still needs audio that is not
  * buffered yet.
  */
-export function needsWindowFill({
-  playheadSeconds,
-  bufferedUntilSeconds,
-  pendingSeekSeconds,
-  aheadSeconds = STREAM_WINDOW_AHEAD_SECONDS,
-  refillSeconds,
-}: WindowFillInput): boolean {
-  if (
-    pendingSeekSeconds !== null &&
-    pendingSeekSeconds > bufferedUntilSeconds
-  ) {
-    return true;
-  }
-  const remainingAhead = bufferedUntilSeconds - Math.max(0, playheadSeconds);
-  const refill = refillSeconds ?? STREAM_WINDOW_REFILL_SECONDS;
-  return remainingAhead < aheadSeconds - refill;
-}
-
 /**
  * Range to drop from the front of the buffer: everything before the keep-behind
  * margin. Returns `null` when there is nothing worth removing.

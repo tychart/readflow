@@ -157,6 +157,9 @@ export interface Voice {
 export interface UserPreferences {
   model_id: string | null;
   voice_id: string | null;
+  /** Per-account skip steps, in seconds. */
+  skip_back_seconds: number;
+  skip_forward_seconds: number;
 }
 
 /** Device override the admin can pick; mirrors `RuntimeConfig.device` on the server. */
