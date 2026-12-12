@@ -1,0 +1,92 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import type { Chunk } from "../types/api";
+import { useNowPlaying } from "./now-playing";
+import { resetPlayerStore, usePlayerStore } from "./player-store";
+import type { PlaylistChapter } from "./playlist";
+
+function chunk(index: number): Chunk {
+  return {
+    index,
+    status: "written",
+    duration_seconds: 4,
+    start_seconds: index * 4,
+    plan_version: 1,
+    version: 0,
+    voice_id: "suzy",
+    segment_url: `/api/jobs/chunks/${index}`,
+    peaks_url: null,
+    deprecated: false,
+    reprocessing: false,
+    char_start: 0,
+    char_end: 0,
+  };
+}
+
+function chapter(jobId: string, chunkCount: number): PlaylistChapter {
+  return {
+    jobId,
+    title: jobId,
+    isTerminal: true,
+    audioEpoch: 0,
+    folderId: null,
+    nextJobId: null,
+    previousJobId: null,
+    audioStartSeconds: 0,
+    streamStartSeconds: 0,
+    chunks: Array.from({ length: chunkCount }, (_, index) => chunk(index)),
+    durationSeconds: chunkCount * 4,
+  };
+}
+
+/** Two 40s chapters: the stream is 80s, each chapter's timeline is 0..40. */
+function openTwoChapters() {
+  usePlayerStore.getState().setPlaylist({
+    chapters: [chapter("job-1", 10), chapter("job-2", 10)],
+    source: {
+      initSegmentUrl: "/init.mp4",
+      mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+      audioEpoch: 0,
+    },
+  });
+  usePlayerStore.getState().syncOutputs({
+    currentTimeSeconds: 30,
+    renderedDurationSeconds: 80,
+    isStreamPrimed: true,
+  });
+}
+
+beforeEach(() => resetPlayerStore());
+afterEach(() => resetPlayerStore());
+
+describe("useNowPlaying", () => {
+  test("keeps the timeline's playable range inside the current chapter", () => {
+    openTwoChapters();
+    const { result } = renderHook(() => useNowPlaying());
+
+    // The stream is 80s long, but this chapter's timeline ends at 40s. A range
+    // of 80 would leave the strip drawing one chapter across half of itself.
+    expect(result.current.playheadSeconds).toBeCloseTo(30, 5);
+    expect(result.current.durationSeconds).toBe(40);
+    expect(result.current.renderedSeconds).toBe(40);
+    expect(result.current.chapterEndSeconds).toBe(40);
+  });
+
+  test("re-anchors the range when the chapter cursor moves", () => {
+    openTwoChapters();
+    const { result } = renderHook(() => useNowPlaying());
+
+    // The playhead is 10s into chapter two (stream 50s, chapter two at 40s).
+    act(() => {
+      usePlayerStore.getState().syncOutputs({ currentTimeSeconds: 50 });
+      usePlayerStore.getState().setCurrentChapter("job-2");
+    });
+    const next = result.current;
+
+    expect(next.jobId).toBe("job-2");
+    expect(next.playheadSeconds).toBeCloseTo(10, 5);
+    expect(next.renderedSeconds).toBe(40);
+    expect(next.durationSeconds).toBe(40);
+  });
+});

@@ -223,6 +223,13 @@ interface PlayerStore extends PlayerOutputs {
   chunks: Chunk[];
   /** Current chapter length, for the clocks. */
   durationSeconds: number;
+  /**
+   * End of the current chapter in its own timeline (`audioStart + duration`).
+   * The stream may hold several chapters, so the timeline surfaces must clamp
+   * their playable range to this — otherwise the strip covers the whole playlist
+   * while only one chapter is drawn.
+   */
+  chapterEndSeconds: number;
   /** `streamSeconds + anchorOffsetSeconds` is the current chapter's job time. */
   anchorOffsetSeconds: number;
   /** The current chapter's first chunk index (the reader's playback model). */
@@ -279,6 +286,9 @@ function describeChapter(
       : null,
     chunks: chapter?.chunks ?? [],
     durationSeconds: chapter?.durationSeconds ?? 0,
+    chapterEndSeconds: chapter
+      ? chapter.audioStartSeconds + chapter.durationSeconds
+      : 0,
     // Stream seconds are element time; job seconds are the chapter's timeline.
     anchorOffsetSeconds: chapter
       ? chapter.audioStartSeconds - chapter.streamStartSeconds
@@ -305,6 +315,7 @@ const EMPTY_PLAYLIST = {
   manifest: null,
   chunks: [] as Chunk[],
   durationSeconds: 0,
+  chapterEndSeconds: 0,
   anchorOffsetSeconds: 0,
   anchorIndex: 0,
   pendingSeekStreamSeconds: null,

@@ -36,6 +36,8 @@ export interface NowPlaying {
   streamRenderedSeconds: number;
   /** Total known duration of the chapter. */
   durationSeconds: number;
+  /** End of the current chapter in its own timeline. */
+  chapterEndSeconds: number;
   isPlaying: boolean;
   playIntent: boolean;
   isWaitingForData: boolean;
@@ -79,6 +81,7 @@ export function useNowPlaying(): NowPlaying {
       renderedDurationSeconds: s.renderedDurationSeconds,
       pendingSeekJobSeconds: s.pendingSeekJobSeconds,
       durationSeconds: s.durationSeconds,
+      chapterEndSeconds: s.chapterEndSeconds,
       isActuallyPlaying: s.isActuallyPlaying,
       playIntent: s.playIntent,
       isWaitingForData: s.isWaitingForData,
@@ -140,9 +143,16 @@ export function useNowPlaying(): NowPlaying {
     playheadSeconds:
       state.pendingSeekJobSeconds ??
       state.currentTimeSeconds + state.anchorOffsetSeconds,
-    renderedSeconds: state.anchorOffsetSeconds + state.renderedDurationSeconds,
+    // Clamp the timeline's playable range to *this chapter*. The stream can
+    // hold several chapters, and a range that spans them all while the strip
+    // draws one chapter leaves the playhead in a blank part of the strip.
+    renderedSeconds: Math.min(
+      state.chapterEndSeconds,
+      state.anchorOffsetSeconds + state.renderedDurationSeconds,
+    ),
     streamRenderedSeconds: state.renderedDurationSeconds,
     durationSeconds: state.durationSeconds,
+    chapterEndSeconds: state.chapterEndSeconds,
     isPlaying: state.isActuallyPlaying,
     playIntent: state.playIntent,
     isWaitingForData: state.isWaitingForData,
