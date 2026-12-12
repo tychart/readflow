@@ -11,10 +11,16 @@ export const END_EPSILON_SECONDS = 0.5;
  * stream: a terminal job with a failed chunk in the middle stops at the gap,
  * and that is not the end of the document.
  */
-export function isAtJobEnd(seconds: number, durationSeconds: number): boolean {
+export function isAtJobEnd(
+  seconds: number,
+  durationSeconds: number,
+  /** How short of the end still counts. Encode/decode padding means an engine
+   *  can stop a little before the summed chunk durations. */
+  slackSeconds: number = END_EPSILON_SECONDS,
+): boolean {
   return (
     durationSeconds > END_EPSILON_SECONDS &&
-    seconds >= durationSeconds - END_EPSILON_SECONDS
+    seconds >= durationSeconds - slackSeconds
   );
 }
 

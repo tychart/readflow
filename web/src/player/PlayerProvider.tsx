@@ -10,7 +10,7 @@ import { api } from "../lib/api";
 import { liveClient } from "../lib/live-client";
 import { useMediaSourcePlayer } from "../lib/media-source";
 import { getReaderSettings } from "../state/reader-settings";
-import { resolveAutoAdvance } from "./auto-advance";
+import { isAtJobEnd, resolveAutoAdvance } from "./auto-advance";
 import { collectHeardChunkIndexes } from "./heard";
 import { loadJobIntoPlayer } from "./load";
 import {
@@ -29,6 +29,16 @@ import { pausePlaybackIntent, resumePlayback } from "./transport";
 const PLAYBACK_SYNC_INTERVAL_MS = 3_000;
 /** How close to the end of the buffered stream counts as "finished". */
 const GAP_BUFFERING_EPSILON_SECONDS = 0.5;
+/**
+ * How close to its end a stream/playhead must be for "the engine stopped" to
+ * count as finishing the chapter. A little looser than the buffering epsilon
+ * because an engine's final timestamp can sit behind the summed chunk durations
+ * (encoder padding, the last append), and being strict there is exactly how a
+ * finished chapter failed to advance on a phone.
+ */
+const END_DETECTION_SLACK_SECONDS = 1.5;
+/** `HTMLMediaElement.HAVE_FUTURE_DATA`; below it the element has no next frame. */
+const HAVE_FUTURE_DATA = 3;
 
 /**
  * Owns the single `<audio>` element and the media stream for the whole app.
@@ -253,17 +263,46 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // Auto-advance is a property of the end of a job, not of the reader page.
   //
-  // **`hasEnded` is the only end signal.** The hook sets it from the browser's
-  // `ended` event and from its own MSE reconciliation (which the playback
-  // heartbeat keeps running while the screen is off), and it is scoped to one
-  // stream: a chapter switch clears it in a layout effect *before* the outputs
-  // are mirrored here. Do not add a second "the playhead is at the end"
-  // fallback — three overlapping triggers is what made chapter transitions
-  // unpredictable, and the hook's reconcile already covers the mobile case
-  // where no `ended` event ever arrives.
+  // Two signals mean "this chapter is over", and both resolve to one decision:
   //
-  // The advance itself is tracked per (job, end occurrence): a `hasEnded` that
-  // survived a job switch can never advance the incoming chapter.
+  // 1. `hasEnded` — the hook saw `ended`, or reconciled an engine that stopped
+  //    by itself.
+  // 2. **The stream ran out at the job's end** — a stopped element with nothing
+  //    buffered ahead of the playhead, and a playhead at the job's real end.
+  //
+  // (2) exists because engines disagree about ending an MSE stream and because
+  // the *intent* flag is not trustworthy by the time the end is visible: a phone
+  // engine pauses the element at the end, the `pause` handler clears the intent
+  // (that is how the play button returns to "Play"), and everything that then
+  // asks "was playback wanted?" answers no. It needs no event, no poke from the
+  // engine and no intent flag — only the state of the stream:
+  //
+  //   terminal chapter · playhead at the *job's* end · element not playing ·
+  //   and either the element has no future data or nothing is buffered ahead.
+  //
+  // That is engine-independent (which is the whole point: the same build worked
+  // on desktop Firefox and not on Chromium/Android), and it cannot fire
+  // mid-chapter or at a gap, because the playhead is nowhere near the job's end
+  // there. A listener who pauses with audio still buffered ahead does not
+  // trigger it either.
+  //
+  // The advance is tracked per (job, end occurrence), so neither signal can
+  // advance the same chapter twice — that was the "it skips two chapters" bug.
+  const streamRanOutAtJobEnd =
+    !!job?.isTerminal &&
+    !isActuallyPlaying &&
+    renderedDurationSeconds > END_DETECTION_SLACK_SECONDS &&
+    isAtJobEnd(
+      anchorOffsetSeconds + currentTimeSeconds,
+      durationSeconds,
+      END_DETECTION_SLACK_SECONDS,
+    ) &&
+    // The engine gave up on the last frames (no future data), or the playhead
+    // is already sitting on the last of the buffered audio.
+    (diagnostics.readyState < HAVE_FUTURE_DATA ||
+      bufferedUntilSeconds <=
+        currentTimeSeconds + GAP_BUFFERING_EPSILON_SECONDS);
+
   const advanceRef = useRef<{
     jobId: string | null;
     advancedFor: string | null;
@@ -279,7 +318,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       track.advancedFor = null;
       return;
     }
-    if (!hasEnded) {
+    if (!hasEnded && !streamRanOutAtJobEnd) {
       // A replay (or a new chapter) is a new chance to advance.
       track.advancedFor = null;
       return;
@@ -287,7 +326,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (track.advancedFor === jobId) return;
     const nextJobId = resolveAutoAdvance({
       job: state.job,
-      hasEnded,
+      hasEnded: hasEnded || streamRanOutAtJobEnd,
       streamEndSeconds:
         state.anchorOffsetSeconds + state.renderedDurationSeconds,
       durationSeconds: state.durationSeconds,
@@ -313,7 +352,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     // `nextJobId`/`isTerminal`/`durationSeconds` are in the deps because folder
     // metadata can arrive *after* the end (a mobile tab can miss the library
     // update), and the decision must be retried then, not on the next play.
-  }, [durationSeconds, hasEnded, job?.id, job?.isTerminal, job?.nextJobId]);
+  }, [
+    bufferedUntilSeconds,
+    currentTimeSeconds,
+    diagnostics.readyState,
+    durationSeconds,
+    hasEnded,
+    isActuallyPlaying,
+    job?.id,
+    job?.isTerminal,
+    job?.nextJobId,
+    renderedDurationSeconds,
+    streamRanOutAtJobEnd,
+  ]);
 
   useEffect(() => {
     const audio = audioRef.current;

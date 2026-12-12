@@ -40,21 +40,27 @@ interface PlayerOverrides {
   hasEnded?: boolean;
   renderedDurationSeconds?: number;
   isActuallyPlaying?: boolean;
+  currentTimeSeconds?: number;
+  bufferedUntilSeconds?: number;
+  readyState?: number;
 }
 
 function makePlayer({
   hasEnded = false,
   renderedDurationSeconds = 30,
   isActuallyPlaying = false,
+  currentTimeSeconds = renderedDurationSeconds,
+  bufferedUntilSeconds = renderedDurationSeconds,
+  readyState = 4,
 }: PlayerOverrides = {}): Record<string, unknown> {
   return {
     audioRef: { current: null },
     appendedChunksCount: 1,
-    bufferedUntilSeconds: renderedDurationSeconds,
-    currentTimeSeconds: renderedDurationSeconds,
+    bufferedUntilSeconds,
+    currentTimeSeconds,
     diagnostics: {
       paused: !isActuallyPlaying,
-      readyState: 4,
+      readyState,
       networkState: 1,
       playbackRate: 1,
     },
@@ -170,89 +176,6 @@ it("follows the audio with the route only when the reader showed that chapter", 
   expect(navigate).toHaveBeenCalledWith("/jobs/job-2");
 });
 
-it("advances on the hook's end signal only, not on a playhead at the end", () => {
-  openTerminalJob();
-  usePlayerStore.getState().setPlayIntent(true);
-  const { rerender } = render(
-    <PlayerProvider>
-      <p>reader</p>
-    </PlayerProvider>,
-  );
-
-  // The player is stopped at the end of a fully buffered terminal chapter, but
-  // the hook has not declared the end. Its reconcile (kept alive by the
-  // playback heartbeat) is the one place that decides this; a second
-  // "playhead is at the end" rule here is what made transitions unpredictable.
-  media.player = makePlayer({ hasEnded: false, isActuallyPlaying: false });
-  act(() => {
-    rerender(
-      <PlayerProvider>
-        <p>reader</p>
-      </PlayerProvider>,
-    );
-  });
-
-  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
-});
-
-it("a carried-over end never advances the chapter that just opened", async () => {
-  // Chapter one ends and the next chapter is adopted. The hook's own end flag
-  // is cleared on a stream swap, but this guards the other half of the race:
-  // even if the mirrored value survives one commit, an end that was raised for
-  // *another* chapter must not advance the new one. That is what made the app
-  // skip two chapters whenever both happened to be about the same length.
-  openTerminalJob("job-2");
-  const { rerender } = render(
-    <PlayerProvider>
-      <p>reader</p>
-    </PlayerProvider>,
-  );
-
-  media.player = makePlayer({ hasEnded: true });
-  act(() => {
-    rerender(
-      <PlayerProvider>
-        <p>reader</p>
-      </PlayerProvider>,
-    );
-  });
-  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
-
-  // The loader opens chapter two; the mirrored outputs still describe chapter
-  // one's end, and chapter two is coincidentally the same length.
-  act(() => {
-    const store = usePlayerStore.getState();
-    store.openJob({
-      id: "job-2",
-      title: "Second book",
-      isTerminal: true,
-      audioEpoch: 0,
-      folderId: "books",
-      nextJobId: "job-3",
-      previousJobId: "job-1",
-    });
-    store.setStream({ manifest: null, chunks: [], durationSeconds: 30 });
-    store.syncOutputs({
-      currentTimeSeconds: 30,
-      hasEnded: true,
-      renderedDurationSeconds: 30,
-    });
-  });
-  act(() => {
-    rerender(
-      <PlayerProvider>
-        <p>reader</p>
-      </PlayerProvider>,
-    );
-  });
-
-  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
-  expect(loadJobIntoPlayer).not.toHaveBeenCalledWith(
-    "job-3",
-    expect.anything(),
-  );
-});
-
 it("does not advance when continuous play is off", () => {
   setReaderSettings({ continuousPlay: false });
   openTerminalJob();
@@ -352,4 +275,183 @@ it("does not advance when a gap stopped the stream before the job's end", () => 
   });
 
   expect(loadJobIntoPlayer).not.toHaveBeenCalled();
+});
+
+it("advances when the stream just runs out at the chapter's end (no event, no hasEnded)", async () => {
+  // The phone case: the engine stopped the stream with no `ended` and no
+  // `pause`, and no intent flag survived. The condition that needs no event at
+  // all is what has to carry it.
+  openTerminalJob();
+  const { rerender } = render(
+    <PlayerProvider>
+      <p>reader</p>
+    </PlayerProvider>,
+  );
+
+  // Playhead at the end, nothing buffered ahead, element stopped, readyState
+  // below HAVE_FUTURE_DATA.
+  media.player = makePlayer({
+    hasEnded: false,
+    isActuallyPlaying: false,
+    readyState: 2,
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+  // The first render after a chapter opens never decides (the outputs still
+  // describe the previous one); the player ticks continuously, so mirror a tick.
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+
+  await act(async () => {});
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", {
+    autoplay: true,
+    positionSeconds: 0,
+  });
+
+  // The same stuck state must not advance a second chapter.
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+  await act(async () => {});
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+});
+
+it("does not treat a mid-chapter stall as the chapter ending", async () => {
+  openTerminalJob();
+  const { rerender } = render(
+    <PlayerProvider>
+      <p>reader</p>
+    </PlayerProvider>,
+  );
+
+  // Stopped with nothing ahead, but only 12s into a 30s chapter: that is a gap
+  // or a producer stall, not the end of the job.
+  media.player = makePlayer({
+    hasEnded: false,
+    isActuallyPlaying: false,
+    renderedDurationSeconds: 12,
+    readyState: 2,
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+
+  await act(async () => {});
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
+});
+
+it("does not advance a listener who paused with audio still buffered ahead", async () => {
+  openTerminalJob();
+  const { rerender } = render(
+    <PlayerProvider>
+      <p>reader</p>
+    </PlayerProvider>,
+  );
+
+  // One second short of the end with a second still buffered, element paused by
+  // the listener (readyState still HAVE_FUTURE_DATA).
+  media.player = makePlayer({
+    hasEnded: false,
+    isActuallyPlaying: false,
+    currentTimeSeconds: 29,
+    bufferedUntilSeconds: 30,
+    readyState: 4,
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+
+  await act(async () => {});
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
+});
+
+it("a carried-over end never advances the chapter that just opened", async () => {
+  // A `hasEnded` that survived a chapter switch must not advance the incoming
+  // chapter — that is what skipped two chapters whenever both were about the
+  // same length.
+  openTerminalJob("job-2");
+  const { rerender } = render(
+    <PlayerProvider>
+      <p>reader</p>
+    </PlayerProvider>,
+  );
+
+  media.player = makePlayer({ hasEnded: true });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    const store = usePlayerStore.getState();
+    store.openJob({
+      id: "job-2",
+      title: "Second book",
+      isTerminal: true,
+      audioEpoch: 0,
+      folderId: "books",
+      nextJobId: "job-3",
+      previousJobId: "job-1",
+    });
+    store.setStream({ manifest: null, chunks: [], durationSeconds: 30 });
+    store.syncOutputs({
+      currentTimeSeconds: 30,
+      hasEnded: true,
+      renderedDurationSeconds: 30,
+    });
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+  expect(loadJobIntoPlayer).not.toHaveBeenCalledWith(
+    "job-3",
+    expect.anything(),
+  );
 });
