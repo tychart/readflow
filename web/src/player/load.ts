@@ -202,11 +202,11 @@ export async function loadJobIntoPlayer(
     currentJobId: chapter.jobId,
     playIntent: autoplay,
   });
-  if (startSeconds > 1) {
-    // `streamSeconds` is element time; `startSeconds` is chapter timeline.
-    usePlayerStore
-      .getState()
-      .requestSeek(startSeconds, startSeconds - chapter.audioStartSeconds);
+  // Mid-chunk positions need a seek inside the rebuilt stream; a chunk-aligned
+  // start (including 0:00) is simply where the stream begins.
+  const streamStartSeconds = startSeconds - chapter.audioStartSeconds;
+  if (streamStartSeconds > 0.05) {
+    usePlayerStore.getState().requestSeek(startSeconds, streamStartSeconds);
   }
 
   const { id, status } = payload.detail;

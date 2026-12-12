@@ -1,7 +1,7 @@
 import { api } from "../lib/api";
 import { loadJobIntoPlayer } from "./load";
 import {
-  playerIsSecondsBehindRetainedAudio,
+  playerIsSecondsLoaded,
   playerPause,
   playerRequestGesture,
   usePlayerStore,
@@ -113,15 +113,19 @@ export function seekToJobSeconds(jobSeconds: number): void {
 
   const chapter =
     chapterAtStreamSeconds(state.chapters, streamSeconds) ?? current;
-  if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
-  state.requestSeek(
-    jobSecondsForStreamSeconds(chapter, streamSeconds),
+  const chapterJobSeconds = jobSecondsForStreamSeconds(
+    chapter,
     streamSeconds,
   );
-  // Same stream, audio evicted behind the retained window: reopen it.
-  if (playerIsSecondsBehindRetainedAudio(streamSeconds)) {
-    state.restartStream();
+  if (!playerIsSecondsLoaded(streamSeconds)) {
+    // Not in memory: evicted, not appended yet, or beyond what the pump holds.
+    // Reopening is the only way to land exactly where the listener asked — a
+    // pending seek would leave the UI spinning while the old audio kept playing.
+    reopenAt(chapter.jobId, { positionSeconds: chapterJobSeconds });
+    return;
   }
+  if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
+  state.requestSeek(chapterJobSeconds, streamSeconds);
   activateIfPlaying();
 }
 
@@ -187,11 +191,12 @@ export function skipPlaybackBy(deltaSeconds: number): void {
 
   const chapter = chapterAtStreamSeconds(state.chapters, targetStream);
   if (!chapter) return;
+  const chapterJobSeconds = jobSecondsForStreamSeconds(chapter, targetStream);
+  if (!playerIsSecondsLoaded(targetStream)) {
+    reopenAt(chapter.jobId, { positionSeconds: chapterJobSeconds });
+    return;
+  }
   if (chapter.jobId !== state.job?.id) state.setCurrentChapter(chapter.jobId);
-  state.requestSeek(
-    jobSecondsForStreamSeconds(chapter, targetStream),
-    targetStream,
-  );
-  if (playerIsSecondsBehindRetainedAudio(targetStream)) state.restartStream();
+  state.requestSeek(chapterJobSeconds, targetStream);
   activateIfPlaying();
 }

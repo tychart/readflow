@@ -50,12 +50,13 @@ function chapter(
   };
 }
 
-let evicted = false;
+let loaded = true;
 
-function installControls() {
+function installControls(overrides: { loaded?: boolean } = {}) {
+  loaded = overrides.loaded ?? true;
   registerPlayerControls({
-    isSecondsBehindRetainedAudio: vi.fn(() => evicted),
-    isSecondsLoaded: vi.fn(() => true),
+    isSecondsBehindRetainedAudio: vi.fn(() => false),
+    isSecondsLoaded: vi.fn(() => loaded),
     pausePlayback: vi.fn(),
     requestUserGesturePlay: vi.fn(async () => true),
     seekToSeconds: vi.fn(),
@@ -88,7 +89,6 @@ function openStream({
 
 beforeEach(() => {
   resetPlayerStore();
-  evicted = false;
   installControls();
 });
 
@@ -130,14 +130,15 @@ describe("seekToJobSeconds", () => {
     expect(usePlayerStore.getState().pendingSeekStreamSeconds).toBe(16);
   });
 
-  test("reopens the stream when the target was evicted", () => {
+  test("reopens when the target is not in memory", () => {
     openStream();
-    evicted = true;
-    const before = usePlayerStore.getState().streamRestartKey;
-
+    // Not loaded and not buffered: the only way to land exactly is to reopen.
+    installControls({ loaded: false });
     seekToJobSeconds(6);
-
-    expect(usePlayerStore.getState().streamRestartKey).toBe(before + 1);
+    expect(loadJobIntoPlayer).toHaveBeenCalledWith(
+      "job-1",
+      expect.objectContaining({ positionSeconds: 6, restart: true }),
+    );
   });
 });
 

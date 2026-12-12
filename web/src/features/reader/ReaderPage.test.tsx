@@ -3244,6 +3244,55 @@ test("browsing another chapter never interrupts the one that is playing", async 
   expect(usePlayerStore.getState().playIntent).toBe(true);
 });
 
+test("a jump before the resume point reloads and lands on the requested chunk", async () => {
+  seedStore();
+  const chunks = buildTextChunks(6);
+  const job = {
+    ...buildReaderJobWithChunks(chunks, "completed"),
+    progress: {
+      fraction: 0.8,
+      read_status: "in_progress" as const,
+      heard_chunks: [0, 1, 2, 3, 4],
+      remaining_seconds: 4,
+      position_seconds: 20,
+    },
+  };
+  const stream = installFakeStream();
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/jobs/job-1")) {
+      return { ok: true, json: async () => job };
+    }
+    if (url.endsWith("/api/jobs/job-1/manifest")) {
+      return { ok: true, json: async () => buildManifestFromChunks(chunks) };
+    }
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  const { container } = renderReader();
+  await screen.findByText("Reader job");
+
+  // Resumed at 20s: the stream *begins* at chunk 6, so chunk 2's audio is not
+  // part of it and cannot be reached by seeking.
+  const audio = readerAudio(container);
+  await waitFor(() => expect(stream.mediaSourceCount).toBe(1));
+  const before = stream.mediaSourceCount;
+
+  await userEvent.setup().click(
+    screen.getByRole("button", { name: "Jump playback to chunk 2" }),
+  );
+
+  // Reopened at chunk 2: a new stream, with the playhead at its start and the
+  // clock showing the requested position (4s), not the old resume point.
+  await waitFor(() =>
+    expect(stream.mediaSourceCount).toBeGreaterThan(before),
+  );
+  await waitFor(() => expect(audio.currentTime).toBeCloseTo(0, 5));
+  expect(
+    usePlayerStore.getState().pendingSeekJobSeconds,
+  ).toBeNull();
+});
+
 test("starts a job at the top of the page", async () => {
   seedStore();
   mockListeningJob({
