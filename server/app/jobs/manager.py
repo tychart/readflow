@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from uuid import uuid4
 
@@ -39,6 +40,9 @@ _REVOICEABLE_STATUSES = frozenset(
         ChunkStatus.MAX_RETRIES_EXCEEDED,
     }
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class JobManager:
@@ -760,6 +764,18 @@ class JobManager:
                 written += sum(
                     1 for chunk in job.active_chunks() if chunk.status == ChunkStatus.WRITTEN
                 )
+                if plan.missing_audio:
+                    logger.warning(
+                        "Job %s: %d of %d rendered take(s) not found on the media "
+                        "volume (see the media root census above)",
+                        job.id,
+                        len(plan.missing_audio),
+                        sum(
+                            1
+                            for chunk in job.active_chunks()
+                            if chunk.status == ChunkStatus.WRITTEN
+                        ),
+                    )
                 missing_audio += len(plan.missing_audio)
                 if plan.missing_audio:
                     awaiting_missing_audio.append(job.id)
@@ -795,16 +811,16 @@ class JobManager:
 
     async def _apply_recovery_plan(self, uow: UnitOfWork, job: Job, plan: RecoveryPlan) -> None:
         now = utc_now()
-        missing_audio = {id(chunk) for chunk in plan.missing_audio}
         for chunk in plan.requeue:
             stored = self._resolve_chunk(job, chunk)
             stored.status = ChunkStatus.PLANNED
-            if id(chunk) in missing_audio:
-                # The audio is gone, so the duration and position must go with
-                # it: keeping them would leave a written-looking take that
-                # cannot be served.
-                stored.duration_seconds = 0.0
-                stored.start_seconds = 0.0
+            # The rendered duration is deliberately **kept**. Nothing reads it
+            # for a non-`WRITTEN` chunk (`Job.recompute_derived` only sums
+            # written takes and assigns their start times), and a re-render
+            # overwrites it, so keeping it costs nothing — while throwing it away
+            # destroys the only record of what a file on disk was worth. That
+            # record is what lets a wrong reconciliation (a media root the
+            # process cannot see) be put back without re-rendering anything.
             stored.updated_at = now
         if plan.clear_listener:
             job.is_active_listening = False

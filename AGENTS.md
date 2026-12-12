@@ -2439,18 +2439,31 @@ purging a job from the trash is what removes its directory.
 Startup reconciliation (`app/jobs/recovery.py` + `JobManager.recover_after_restart`) therefore has exactly two jobs: requeue chunks left `RENDERING` (the batch died with the process, and the attempt is not charged), and requeue written takes whose audio is gone (clearing their duration/position). `RecoveryResult` reports `requeued_chunks` / `missing_audio_chunks`, and `app.py` logs both — "it is re-rendering everything again" must be answerable from the log. `server/main.py` configures `logging.basicConfig` because uvicorn configures only its own loggers, so every `app.*` INFO record (that summary included) used to be silently dropped.
 
 **A restart that cannot see the audio must not re-render the library.** This
-happened for real (twice): a process booted with the wrong/empty media root,
-startup recovery concluded that *every* written take had lost its audio, zeroed
-their durations and requeued ~600 finished chunks — while the files were sitting
-on disk. `MediaLoss.is_suspicious` (`(job = at least 25 missing) and at least
-half of the written takes`) now catches that: `recover_after_restart` applies
-only the repairs that can never be wrong (interrupted `RENDERING`, a stale
-listener flag) and **refuses** the missing-audio pass, returning
-`refused_mass_loss` so `app.py` logs an error naming `READFLOW_MEDIA_DIR`.
-`READFLOW_RECOVERY_ALLOW_MASS_LOSS=1` is the operator's explicit override for a
-volume that really did die. A chunk whose audio is gone but whose files exist is
-recoverable by re-marking it written and re-deriving durations — never by
-silently re-rendering it.
+happened for real, twice (929 chunks on Dec 6, 628 on Dec 12): a process booted
+with a media root it could not see, startup recovery concluded that *every*
+written take had lost its audio, and it requeued the whole library while the
+files sat on disk. Three defences now exist, and each one alone would have
+prevented it:
+
+1. **A census line at startup** (`MediaStore.census()`, logged by `app.py` before
+   anything is reconciled): `Media root <path>: N job(s), M media segment(s)`. A
+   process looking at an empty volume prints zeros — the wrong root is readable
+   from the log instead of inferred afterwards.
+2. **Recovery refuses a whole-library loss** (`MediaLoss.is_suspicious`: at least
+   `MASS_LOSS_MINIMUM_CHUNKS` (25) missing *and* at least half the written
+   takes). `recover_after_restart` then applies only the repairs that can never
+   be wrong — interrupted `RENDERING` chunks and a stale listener flag — and
+   skips the pass that discards rendered work, returning `refused_mass_loss`
+   so `app.py` logs an error naming `READFLOW_MEDIA_DIR` and how to override
+   (`READFLOW_RECOVERY_ALLOW_MASS_LOSS=1`) when a volume genuinely died. It also
+   logs one WARNING per affected job with its missing/total take count.
+   Fail-closed on purpose: a wiring regression makes it refuse *more*, never
+   destroy more.
+3. **A requeue no longer destroys the duration.** Nothing reads a duration for a
+   non-`WRITTEN` chunk (`Job.recompute_derived` sums written takes only), and a
+   re-render overwrites it, so keeping it costs nothing — while it is the only
+   record of what a file on disk was worth. Re-marking a wrongly requeued take
+   `WRITTEN` is then lossless instead of needing a re-render (or ffprobe).
 
 Deliberate non-goals, per the user: no adoption of orphaned audio whose DB write was lost, and no migration tooling for an old media root. Losing one in-flight batch (~8 chunks, under a minute of GPU) is acceptable; extra recovery paths are not. `_write_durable` and the derived-path rule are what make a restart cheap, and both are pinned by `tests/unit/test_media.py` (required root, atomic rename leaving the previous file and no debris, segment+init requirement) and `tests/unit/test_startup_recovery.py` (a restart with intact audio re-renders nothing; moving the media root does not lose audio; a missing init requeues the job; recovery is idempotent).
 

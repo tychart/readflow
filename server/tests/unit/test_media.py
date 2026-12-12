@@ -236,3 +236,25 @@ def test_flac_downloads_use_maximum_compression() -> None:
     """The user asked for the best FLAC ratio (level 12) over encode speed."""
     args = DOWNLOAD_FORMATS["flac"].codec_args
     assert args[args.index("-compression_level") + 1] == "12"
+
+
+def test_the_census_counts_jobs_and_segments(tmp_path: Path) -> None:
+    """The startup line that makes a wrong media root obvious.
+
+    A process pointed at an empty volume must report zero jobs and zero
+    segments, so "the library lost its audio" can be read from the log instead
+    of believed.
+    """
+    store = MediaStore(Settings(media_dir=str(tmp_path / "media")))
+    assert store.census() == (0, 0)
+
+    for job_id, indexes in {"job-a": (0, 1, 2), "job-b": (0,)}.items():
+        store.init_segment_path(job_id).parent.mkdir(parents=True, exist_ok=True)
+        store.init_segment_path(job_id).write_bytes(b"init")
+        for index in indexes:
+            store.segment_path(job_id, index, 0).write_bytes(b"segment")
+    # A WAV and its peaks are not media segments; only what the player appends
+    # counts.
+    store.wav_path("job-a", 0, 0).write_bytes(b"wav")
+
+    assert store.census() == (2, 4)

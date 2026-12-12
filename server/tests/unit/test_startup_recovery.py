@@ -150,7 +150,10 @@ async def test_recovery_restores_a_written_take_that_lost_its_audio() -> None:
     lost = recovered.active_chunk(1)
     assert lost is not None
     assert lost.status == ChunkStatus.PLANNED
-    assert lost.duration_seconds == 0.0
+    # The duration is kept: nothing reads it for a non-written chunk, and it is
+    # the only record of what the (possibly merely invisible) file was worth, so
+    # a wrong reconciliation can be undone without re-rendering.
+    assert lost.duration_seconds == 10.0
     # The rollups were recomputed: only chunk 0 is still rendered.
     assert recovered.total_chunks_completed == 1
     assert recovered.unwritten_chars == len("chunk 1") + len("chunk 2")

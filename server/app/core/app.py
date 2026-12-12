@@ -74,6 +74,16 @@ def create_app() -> FastAPI:
         # `WRITTEN` chunk whose audio is gone, is repaired here, once. A written
         # chunk whose audio is intact is never touched, so a restart resumes
         # exactly where rendering stopped.
+        # The media root's census, before anything is reconciled: a process
+        # looking at the wrong (or empty) volume says so here, in one line,
+        # instead of quietly deciding that the library lost its audio.
+        media_jobs, media_segments = services.media_store.census()
+        logger.info(
+            "Media root %s: %d job(s), %d media segment(s)",
+            settings.media_dir,
+            media_jobs,
+            media_segments,
+        )
         recovery = await services.scheduler_jobs.recover_after_restart(
             services.media_store.chunk_files_exist,
             allow_mass_loss=settings.recovery_allow_mass_loss,

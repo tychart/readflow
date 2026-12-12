@@ -27,3 +27,17 @@ def test_app_fixture_can_override_provider_to_fake(monkeypatch, tmp_path):
             assert isinstance(app.state.services.provider, FakeQwenProvider)
 
     asyncio.run(run())
+
+
+def test_recovery_refuses_mass_loss_unless_the_operator_opts_in(monkeypatch, tmp_path):
+    """A wrong media root must fail closed, and the override must be reachable.
+
+    This pins the whole path: the setting defaults to refusing, and the env var
+    an operator sets after a real volume loss actually reaches `Settings`.
+    """
+    assert Settings(media_dir=str(tmp_path / "media")).recovery_allow_mass_loss is False
+
+    monkeypatch.setenv("READFLOW_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("READFLOW_RECOVERY_ALLOW_MASS_LOSS", "1")
+
+    assert Settings().recovery_allow_mass_loss is True

@@ -125,6 +125,23 @@ class MediaStore:
     def wav_path(self, job_id: str, chunk_index: int, version: int = 0) -> Path:
         return self._chunk_dir(job_id) / f"{self._chunk_stem(chunk_index, version)}.wav"
 
+    def census(self) -> tuple[int, int]:
+        """`(job directories, media segments)` under this root.
+
+        Logged at startup, and the one line that makes a wrong media root
+        obvious: the install that rendered a library reports its jobs and
+        segments, a process pointed somewhere else reports zeros — before
+        reconciliation has decided anything.
+        """
+        jobs = 0
+        segments = 0
+        for job_dir in self._root.iterdir():
+            if not job_dir.is_dir():
+                continue
+            jobs += 1
+            segments += sum(1 for path in (job_dir / "chunks").glob("*.m4s"))
+        return jobs, segments
+
     def chunk_files_exist(self, job_id: str, chunk: ChunkRecord) -> bool:
         """True when a written take's audio is on disk and actually playable.
 
