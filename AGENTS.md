@@ -3988,6 +3988,23 @@ Background listening round:
    must still be kept in sync (gated), and `setAnchorIndex` must carry the
    anchor's offset.
 
+Chapter-transition / player-surface round:
+
+1. **One end signal, one advance.** The provider's `terminalPlaybackAtEnd`
+   heuristic is gone; `hasEnded` (browser `ended` + the hook's reconcile on the
+   playback heartbeat) is the only trigger, the hook clears it on every stream
+   swap in a layout effect, and the provider tracks the end per (job,
+   occurrence). Auto-advance now also starts the next chapter at 0.
+2. **The player owns its surface.** `player/transport.ts` is the one
+   resume/pause/seek/skip implementation; `now-playing.ts` is the one view
+   model. The playbar, the phone dock and the mini-player describe the chapter
+   that is *playing*, name it, and act on it — the reader page's document is
+   visible in its heading and text, and starting it is the header's "Play this
+   chapter" action.
+3. **Anchors carry their offset** (`setAnchorIndex(index, offset)`), and
+   `setStream` never patches one, so the seek mapping and the clocks cannot
+   drift.
+
 ## Agent Workflow Checklist
 
 When making changes, use this checklist.

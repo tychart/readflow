@@ -114,9 +114,13 @@ export function useNowPlaying(): NowPlaying {
     progress.playedIndexes.size,
   );
 
+  // The signature captures everything `deriveTimelineSlots` reads from the
+  // progress (active index + played count), so a playback tick does not
+  // re-derive the timeline.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above.
   const slots = useMemo(
     () => deriveTimelineSlots(state.chunks, model, progress, state.anchorIndex),
-    [model, progress, signature, state.anchorIndex, state.chunks],
+    [model, signature, state.anchorIndex, state.chunks],
   );
 
   const writtenChunks = useMemo(

@@ -46,7 +46,6 @@ import type {
   JobManifest,
   JobProgress,
 } from "../../types/api";
-import type { TimelineSlotData } from "../../types/timeline";
 import { getChunkText, isTerminalStatus } from "./chunk-utils";
 import { JobStepper } from "./JobStepper";
 import { ReaderEndCard } from "./ReaderEndCard";
@@ -64,7 +63,6 @@ import {
   deriveActiveChunks,
   deriveActiveVersionMap,
   derivePlaybackModel,
-  deriveTimelineSlots,
   mergeJobPatch,
   mergeKnownChunks,
   type StreamEventMeta,
@@ -535,20 +533,6 @@ export function ReaderPage() {
   // Static waveform peaks for the playbar, fetched from the backend per chunk.
   // Updates automatically as chunks arrive or are reprocessed.
   const waveforms = useChunkWaveforms(now.chunks);
-
-  // ── Timeline slots (for WaveformTimeline) ───────────────
-  // States only, keyed on the signature rather than the per-tick progress.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: see chunkStateSignature.
-  const timelineSlots = useMemo<TimelineSlotData[]>(
-    () =>
-      deriveTimelineSlots(
-        activeChunks,
-        playbackModel,
-        activeProgress,
-        playbackAnchorIndex,
-      ),
-    [activeChunks, playbackModel, playbackAnchorIndex, chunkStateSignature],
-  );
 
   const detailSlot = useMemo(() => {
     const targetIndex = activeProgress.activeChunkIndex;
@@ -1202,8 +1186,6 @@ export function ReaderPage() {
     setEditText("");
   }, []);
 
-  const totalChunksInJob = job?.total_chunks_emitted ?? knownChunks.length;
-
   // ── Scroll-sync chunk content ───────────────────────────
   // The progress value is written as a CSS property rather than React state:
   // playback and scroll updates must not re-render this document per frame.
@@ -1403,10 +1385,10 @@ export function ReaderPage() {
                   showConveyorControls
                 />
               }
-              slots={timelineSlots}
-              totalChunks={totalChunksInJob}
+              slots={now.slots}
+              totalChunks={now.chunks.length}
               waveforms={waveforms}
-              writtenChunks={writtenChunkCount}
+              writtenChunks={now.writtenChunks}
             />
 
             {/* Chunk conveyor — the zoomed, thumb-sized scrub strip. Shares the
