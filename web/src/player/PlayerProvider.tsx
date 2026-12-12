@@ -12,12 +12,14 @@ import { useMediaSourcePlayer } from "../lib/media-source";
 import { getReaderSettings } from "../state/reader-settings";
 import { resolveAutoAdvance } from "./auto-advance";
 import { collectHeardChunkIndexes } from "./heard";
+import { loadJobIntoPlayer } from "./load";
 import {
   clearNowPlaying,
   publishNowPlaying,
   registerNowPlayingCommands,
 } from "./media-session";
 import {
+  getViewedJobId,
   playerNavigate,
   registerPlayerControls,
   usePlayerStore,
@@ -285,7 +287,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     });
     if (!nextJobId || autoAdvancedForRef.current === state.job?.id) return;
     autoAdvancedForRef.current = state.job?.id ?? null;
-    playerNavigate(`/jobs/${nextJobId}?play=1`);
+    // Swap the stream without touching the route. Mounting the next chapter's
+    // document in the background would fetch and render a whole book on a
+    // locked phone, and a listener browsing elsewhere must not be moved. The
+    // route only follows when it was showing the chapter that just finished.
+    const followsTheAudio = getViewedJobId() === state.job?.id;
+    void loadJobIntoPlayer(nextJobId, { autoplay: true }).then((loaded) => {
+      if (loaded && followsTheAudio) playerNavigate(`/jobs/${nextJobId}`);
+    });
   }, [
     currentTimeSeconds,
     durationSeconds,

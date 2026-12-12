@@ -24,6 +24,7 @@ import { useScrollProgressVar } from "../../hooks/useScrollProgress";
 import { ApiError, api } from "../../lib/api";
 import { modelLabel } from "../../lib/models";
 import { isAtJobEnd } from "../../player/auto-advance";
+import { loadJobIntoPlayer } from "../../player/load";
 import {
   playerIsSecondsBehindRetainedAudio,
   playerIsSecondsLoaded,
@@ -31,6 +32,7 @@ import {
   playerRequestGesture,
   playerSeekToSeconds,
   playerSeekWithinBuffered,
+  setViewedJobId,
   usePlayerStore,
 } from "../../player/player-store";
 import {
@@ -68,7 +70,6 @@ import {
   deriveTimelineSlots,
   mergeJobPatch,
   mergeKnownChunks,
-  resumePositionSeconds,
   type StreamEventMeta,
   type StreamEventPayload,
   skipTargetSeconds,
@@ -129,10 +130,31 @@ export function ReaderPage() {
   // Counts fallback retries of a failed initial load; bounded so a genuinely
   // dead backend surfaces an error instead of being polled forever.
   const [loadRetryAttempt, setLoadRetryAttempt] = useState(0);
-  const playIntent = usePlayerStore((state) => state.playIntent);
-  const hasEnded = usePlayerStore((state) => state.hasEnded);
+  // The player keeps its own job; this page only shows a document. Any chapter
+  // can be read while a different one plays, so nothing on this page may touch
+  // the player unless this document *is* the loaded one.
+  const playerJobId = usePlayerStore((state) => state.job?.id ?? null);
+  const isPlaybackJob = playerJobId === jobId;
+  const playbackState = usePlayerStore(
+    useShallow((state) => ({
+      anchorIndex: state.anchorIndex,
+      hasEnded: state.hasEnded,
+      lastSyncError: state.lastSyncError,
+      pendingSeekJobSeconds: state.pendingSeekJobSeconds,
+      playIntent: state.playIntent,
+    })),
+  );
+  const playIntent = isPlaybackJob && playbackState.playIntent;
+  const hasEnded = isPlaybackJob && playbackState.hasEnded;
+  const playbackAnchorIndex = isPlaybackJob ? playbackState.anchorIndex : 0;
+  const seekOverride = isPlaybackJob
+    ? playbackState.pendingSeekJobSeconds
+    : null;
+  const lastPlaybackSyncError = isPlaybackJob
+    ? playbackState.lastSyncError
+    : null;
+
   const setPlayIntent = usePlayerStore((state) => state.setPlayIntent);
-  const playbackAnchorIndex = usePlayerStore((state) => state.anchorIndex);
   const setPlaybackAnchorIndex = usePlayerStore(
     (state) => state.setAnchorIndex,
   );
@@ -142,7 +164,6 @@ export function ReaderPage() {
   const restartStream = usePlayerStore((state) => state.restartStream);
   const [lastRefreshAt, setLastRefreshAt] = useState<number | null>(null);
   const [lastRefreshReason, setLastRefreshReason] = useState("initial");
-  const lastPlaybackSyncError = usePlayerStore((state) => state.lastSyncError);
 
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -155,7 +176,6 @@ export function ReaderPage() {
     number | null
   >(null);
   const [reprocessError, setReprocessError] = useState<string | null>(null);
-  const seekOverride = usePlayerStore((state) => state.pendingSeekJobSeconds);
   const setSeekOverride = usePlayerStore((state) => state.requestSeek);
 
   // ── Responsive chrome ───────────────────────────────────
@@ -211,6 +231,13 @@ export function ReaderPage() {
 
   useEffect(() => () => setReaderTitle(null), []);
 
+  // Published for auto-advance: the route follows the audio only when it was
+  // showing the chapter that just finished.
+  useEffect(() => {
+    setViewedJobId(jobId);
+    return () => setViewedJobId(null);
+  }, [jobId]);
+
   // Device-local reader preferences (jump controls, conveyor, motion).
   const settings = useReaderSettings();
   const motion = useReaderMotion();
@@ -226,14 +253,17 @@ export function ReaderPage() {
   );
 
   useEffect(() => {
+    // The anchor belongs to the player's document, not to this page.
+    if (!isPlaybackJob) return;
     if (knownChunks.length === 0) {
-      if (playbackAnchorIndex !== 0) setPlaybackAnchorIndex(0);
+      if (playbackAnchorIndex !== 0) setPlaybackAnchorIndex(0, 0);
       return;
     }
     if (!knownChunks.some((c) => c.index === playbackAnchorIndex)) {
-      setPlaybackAnchorIndex(knownChunks[0]?.index ?? 0);
+      const index = knownChunks[0]?.index ?? 0;
+      setPlaybackAnchorIndex(index, chunkStartSeconds(knownChunks, index));
     }
-  }, [knownChunks, playbackAnchorIndex, setPlaybackAnchorIndex]);
+  }, [isPlaybackJob, knownChunks, playbackAnchorIndex, setPlaybackAnchorIndex]);
 
   const activeChunks = useMemo(
     () => deriveActiveChunks(knownChunks, activeVersions),
@@ -276,16 +306,32 @@ export function ReaderPage() {
     residentVoiceId ??
     "";
 
-  const streamManifest = useMemo(
-    () => buildStreamManifest(manifest, contiguousReadyChunks),
-    [contiguousReadyChunks, manifest],
-  );
-
-  // Hand the document to the app-level player. `openJob` keeps an existing
-  // stream for the same job, so a remount (or a WS patch) never interrupts
-  // playback; `setSource` only updates the stream inputs.
+  // Hand the document to the app-level player.
+  //
+  // Nothing here writes to the player unconditionally: loading a chapter is
+  // what makes it the listening document, and the reader must be able to browse
+  // a chapter while another one keeps playing. The one exception is an **idle**
+  // player: opening a chapter when nothing is loaded (a fresh page, a deep
+  // link, a library row) adopts it, so the play button already points at the
+  // saved position. Once something is loaded, this route is only a document.
+  const adoptedJobRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!job) return;
+    if (!job || job.id !== jobId || !manifest) return;
+    if (adoptedJobRef.current === job.id) return;
+    if (usePlayerStore.getState().job !== null) return;
+    adoptedJobRef.current = job.id;
+    void loadJobIntoPlayer(job.id, {
+      autoplay: false,
+      preloaded: { detail: job, manifest },
+    });
+  }, [job, jobId, manifest]);
+
+  // Keep the loaded job's *metadata* fresh while it plays. The player's
+  // end-of-job and auto-advance rules read `isTerminal` and `nextJobId` from
+  // it, and a job becomes terminal while it is loaded. `openJob` for the same
+  // id keeps the stream untouched and only refreshes these fields.
+  useEffect(() => {
+    if (!job || job.id !== jobId || !isPlaybackJob) return;
     usePlayerStore.getState().openJob({
       id: job.id,
       title: job.title,
@@ -295,16 +341,27 @@ export function ReaderPage() {
       nextJobId: job.next_job_id ?? null,
       previousJobId: job.previous_job_id ?? null,
     });
-  }, [job, isJobTerminal]);
+  }, [isJobTerminal, isPlaybackJob, job, jobId]);
 
+  // Keep the open stream in step with the document while the scheduler writes
+  // more chunks. Gated on `isPlaybackJob`: this is the only writer of the
+  // stream's manifest, so it must never push another chapter's audio into it.
   useEffect(() => {
+    if (!isPlaybackJob) return;
     usePlayerStore.getState().setSource({
-      manifest: streamManifest,
+      manifest: buildStreamManifest(manifest, contiguousReadyChunks),
       anchorIndex: playbackAnchorIndex,
       anchorOffsetSeconds: anchorOffset,
       durationSeconds: knownDurationSeconds,
     });
-  }, [streamManifest, playbackAnchorIndex, anchorOffset, knownDurationSeconds]);
+  }, [
+    anchorOffset,
+    contiguousReadyChunks,
+    isPlaybackJob,
+    knownDurationSeconds,
+    manifest,
+    playbackAnchorIndex,
+  ]);
 
   // A different job starts at the top of the page. Without this the browser
   // keeps the previous scroll offset, so opening the reader from a scrolled
@@ -314,42 +371,9 @@ export function ReaderPage() {
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   }, [jobId]);
 
-  // Restore the saved position once per job, after the first chunks are known.
-  // The anchor and the pending seek are set together; the player applies the
-  // seek once the rebuilt stream covers it. A finished job starts over instead
-  // of resuming at its own end (see `resumePositionSeconds`).
-  //
-  // The anchor is *always* re-established here, including when the job opens
-  // from the top. It is job-scoped state that the store cannot reset for this
-  // render: `openJob` clears it when the incoming detail lands, but the effect
-  // declared above (`setSource`) still writes the outgoing job's index in the
-  // same commit. Chunk indexes exist in both jobs, so leaving it alone made
-  // auto-advance open the next job on whatever chunk the previous one ended
-  // on. This effect is declared last, so it owns the anchor for a new document.
-  const restoredPositionForRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!job || activeChunks.length === 0) return;
-    if (restoredPositionForRef.current === job.id) return;
-    restoredPositionForRef.current = job.id;
-    const savedPosition = resumePositionSeconds(
-      job.progress?.position_seconds ?? 0,
-      knownDurationSeconds,
-      isJobTerminal,
-    );
-    const index =
-      savedPosition > 1
-        ? chunkIndexAtSeconds(activeChunks, savedPosition)
-        : null;
-    setPlaybackAnchorIndex(index ?? activeChunks[0]?.index ?? 0);
-    if (index !== null) setSeekOverride(savedPosition);
-  }, [
-    activeChunks,
-    isJobTerminal,
-    job,
-    knownDurationSeconds,
-    setPlaybackAnchorIndex,
-    setSeekOverride,
-  ]);
+  // Restore the saved position once per *load* (see `loadJobIntoPlayer`). It
+  // is not a render-time concern any more: opening a chapter without playing
+  // it must not move the listener's audio.
 
   // Listening state is server-derived; the reader only mirrors what came back.
   const heardList = job?.progress?.heard_chunks;
@@ -423,21 +447,7 @@ export function ReaderPage() {
   // Player outputs are owned by the app-level provider; the reader is a
   // consumer. Select them shallowly so a playback tick only re-renders this
   // page, not unrelated routes.
-  const {
-    appendedChunksCount,
-    bufferedUntilSeconds,
-    currentTimeSeconds,
-    diagnostics,
-    isActuallyPlaying,
-    isAutoplayBlocked,
-    isLoadingAudio,
-    isStreamPrimed,
-    isWaitingForData,
-    lastPlayerError,
-    playbackRate,
-    playerState,
-    renderedDurationSeconds,
-  } = usePlayerStore(
+  const player = usePlayerStore(
     useShallow((state) => ({
       appendedChunksCount: state.appendedChunksCount,
       bufferedUntilSeconds: state.bufferedUntilSeconds,
@@ -454,6 +464,24 @@ export function ReaderPage() {
       renderedDurationSeconds: state.renderedDurationSeconds,
     })),
   );
+  // Gated on `isPlaybackJob`: every value below describes the audio of *this*
+  // document, so when another chapter is playing they must read as empty rather
+  // than as the other chapter's transport.
+  const appendedChunksCount = isPlaybackJob ? player.appendedChunksCount : 0;
+  const bufferedUntilSeconds = isPlaybackJob ? player.bufferedUntilSeconds : 0;
+  const currentTimeSeconds = isPlaybackJob ? player.currentTimeSeconds : 0;
+  const diagnostics = player.diagnostics;
+  const isActuallyPlaying = isPlaybackJob && player.isActuallyPlaying;
+  const isAutoplayBlocked = isPlaybackJob && player.isAutoplayBlocked;
+  const isLoadingAudio = isPlaybackJob && player.isLoadingAudio;
+  const isStreamPrimed = isPlaybackJob && player.isStreamPrimed;
+  const isWaitingForData = isPlaybackJob && player.isWaitingForData;
+  const lastPlayerError = isPlaybackJob ? player.lastPlayerError : null;
+  const playerState = isPlaybackJob ? player.playerState : "idle";
+  const playbackRate = player.playbackRate;
+  const renderedDurationSeconds = isPlaybackJob
+    ? player.renderedDurationSeconds
+    : 0;
   const setPlaybackRate = usePlayerStore((state) => state.setPlaybackRate);
 
   // ── Render-stall detection ──────────────────────────────
@@ -490,8 +518,16 @@ export function ReaderPage() {
   const [isRetryingStall, setIsRetryingStall] = useState(false);
 
   const activeProgress = useMemo(
-    () => deriveActiveChunkProgress(contiguousReadyChunks, currentTimeSeconds),
-    [contiguousReadyChunks, currentTimeSeconds],
+    () =>
+      isPlaybackJob
+        ? deriveActiveChunkProgress(contiguousReadyChunks, currentTimeSeconds)
+        : // Another chapter is playing, so this document has no spoken point.
+          {
+            activeChunkIndex: null,
+            fillByIndex: new Map<number, number>(),
+            playedIndexes: new Set<number>(),
+          },
+    [contiguousReadyChunks, currentTimeSeconds, isPlaybackJob],
   );
 
   /**
@@ -790,14 +826,32 @@ export function ReaderPage() {
   // currentTimeSeconds is stale (reset to 0 at the new anchor). Showing the seek
   // target instead keeps the playhead at the released position rather than
   // briefly snapping back to the start of the anchored chunk.
-  const displayTimeSeconds = seekOverride ?? currentTimeSeconds + anchorOffset;
+  //
+  // When this document is not the one loaded in the player there is no live
+  // playhead at all: the bar shows the rendered audio that exists for this
+  // chapter and the position playback would resume from, which is also what
+  // "Play chapter" will use.
+  const renderedDocumentSeconds = useMemo(
+    () =>
+      downloadableChunks.reduce(
+        (total, chunk) => total + chunk.duration_seconds,
+        0,
+      ),
+    [downloadableChunks],
+  );
+  const savedPositionSeconds = job?.progress?.position_seconds ?? 0;
+  const displayTimeSeconds = isPlaybackJob
+    ? (seekOverride ?? currentTimeSeconds + anchorOffset)
+    : Math.min(savedPositionSeconds, renderedDocumentSeconds);
   const displayDurationSeconds = knownDurationSeconds;
   // End of the playable range in original timeline coordinates. The player's
   // renderedDurationSeconds is stream-normalized (resets at the playback
   // anchor), so it must be shifted back by the anchor offset before the
   // timeline — which renders in original coordinates — can use it as the
   // playhead maximum.
-  const displayRenderedDurationSeconds = anchorOffset + renderedDurationSeconds;
+  const displayRenderedDurationSeconds = isPlaybackJob
+    ? anchorOffset + renderedDurationSeconds
+    : renderedDocumentSeconds;
 
   const navigate = useNavigate();
   const openJobById = useCallback(
@@ -841,7 +895,7 @@ export function ReaderPage() {
   const handleReplay = useCallback(() => {
     const first = activeChunks[0];
     if (!first) return;
-    setPlaybackAnchorIndex(first.index);
+    setPlaybackAnchorIndex(first.index, first.start_seconds);
     setSeekOverride(first.start_seconds);
     setPlayIntent(true);
     void playerRequestGesture();
@@ -849,16 +903,39 @@ export function ReaderPage() {
 
   // ── Handlers ─────────────────────────────────────────────
 
+  /**
+   * Make this document the player's document, starting at `positionSeconds`
+   * (default: where playback would resume). This is what "Play chapter" and
+   * any transport action on a chapter that is not playing does.
+   */
+  const startThisChapter = useCallback(
+    async (options: { autoplay: boolean; positionSeconds?: number | null }) => {
+      if (!job) return false;
+      const loaded = await loadJobIntoPlayer(job.id, {
+        ...options,
+        preloaded: { detail: job, manifest },
+      });
+      if (!loaded) setError("Unable to start this chapter");
+      return loaded;
+    },
+    [job, manifest],
+  );
+
   const handlePlay = useCallback(async () => {
     if (!job) return;
+    setError(null);
+    // Reading one chapter while another plays is normal now, so play always
+    // means "this chapter" — even when that interrupts the other one.
+    if (!isPlaybackJob) {
+      await startThisChapter({ autoplay: true });
+      return;
+    }
     if (isJobTerminal) {
       setPlayIntent(true);
-      setError(null);
       await playerRequestGesture();
       return;
     }
     setPlayIntent(true);
-    setError(null);
     try {
       const nextJob = await api.activateJob(job.id);
       applyJobPatch(nextJob);
@@ -871,7 +948,14 @@ export function ReaderPage() {
           : "Unable to activate playback",
       );
     }
-  }, [applyJobPatch, isJobTerminal, job, setPlayIntent]);
+  }, [
+    applyJobPatch,
+    isJobTerminal,
+    isPlaybackJob,
+    job,
+    setPlayIntent,
+    startThisChapter,
+  ]);
 
   // "Play folder", a job row's play button and folder auto-advance all arrive
   // as `?play=1`. Start once the route's own job is loaded, then drop the
@@ -888,11 +972,13 @@ export function ReaderPage() {
     const next = new URLSearchParams(searchParams);
     next.delete("play");
     setSearchParams(next, { replace: true });
-    void handlePlay();
-  }, [handlePlay, job, jobId, searchParams, setSearchParams]);
+    void startThisChapter({ autoplay: true });
+  }, [job, jobId, searchParams, setSearchParams, startThisChapter]);
 
   const handlePause = async () => {
-    if (!job) return;
+    // Nothing of this document's is playing, so there is nothing to pause — and
+    // pausing here must never reach the chapter that *is* playing.
+    if (!job || !isPlaybackJob) return;
     setPlayIntent(false);
     playerPause();
     if (isJobTerminal) return;
@@ -916,6 +1002,16 @@ export function ReaderPage() {
   const handleSeekToChunk = useCallback(
     async (chunkIndex: number, seekSeconds: number) => {
       if (!job) return;
+      // Seeking in a chapter that is not loaded in the player means "play this
+      // chapter from here"; touching the anchor without loading it would move
+      // the *other* chapter's playhead.
+      if (!isPlaybackJob) {
+        await startThisChapter({
+          autoplay: true,
+          positionSeconds: seekSeconds,
+        });
+        return;
+      }
       // Seeking preserves the current play state: a playing player stays playing
       // (resuming once the new stream is ready), a paused player stays paused at
       // the new position. Only an actively-playing player needs the job
@@ -923,7 +1019,12 @@ export function ReaderPage() {
       const resumeAfterSeek = playIntent;
       const isSameAnchor = chunkIndex === playbackAnchorIndex;
       const streamTargetSeconds = Math.max(0, seekSeconds - anchorOffset);
-      setPlaybackAnchorIndex(chunkIndex);
+      // The offset travels with the index: the player maps pending seeks
+      // through it, and the playbar adds it back to the stream clock.
+      setPlaybackAnchorIndex(
+        chunkIndex,
+        chunkStartSeconds(knownChunks, chunkIndex),
+      );
       setSeekOverride(seekSeconds);
       setError(null);
       // Moving the anchor reopens the stream by itself. Staying on the anchor
@@ -956,13 +1057,16 @@ export function ReaderPage() {
       anchorOffset,
       applyJobPatch,
       isJobTerminal,
+      isPlaybackJob,
       job,
+      knownChunks,
       playIntent,
       playbackAnchorIndex,
       restartStream,
       setPlaybackAnchorIndex,
       setPlayIntent,
       setSeekOverride,
+      startThisChapter,
     ],
   );
 
@@ -988,6 +1092,15 @@ export function ReaderPage() {
    * containing the target.
    */
   const handleSkip = (deltaSeconds: number) => {
+    if (!isPlaybackJob) {
+      // No playhead here, so a skip moves the position playback would resume
+      // from — and, like any other transport action on this document, loads it
+      // (paused) at that position.
+      const base = Math.min(savedPositionSeconds, renderedDocumentSeconds);
+      const target = Math.max(0, base + deltaSeconds);
+      void handleSeekToChunk(chunkIndexAtSeconds(activeChunks, target), target);
+      return;
+    }
     if (renderedDurationSeconds <= 0) return;
     const targetStreamSeconds = skipTargetSeconds(
       currentTimeSeconds,
@@ -1154,15 +1267,17 @@ export function ReaderPage() {
         voiceId,
         rerenderWritten,
       );
-      if (rerenderWritten) {
+      if (rerenderWritten && isPlaybackJob) {
         // Every chunk was invalidated so the old take is gone. Reset the local
         // playback state to match: the bumped audio epoch tears the MSE stream
         // down, and these are the reader-side equivalents (no autoplay into an
-        // empty stream, playhead back at the start).
+        // empty stream, playhead back at the start). Only for the document the
+        // player actually has open — another chapter's stream is not touched by
+        // a re-render here.
         setPlayIntent(false);
         playerPause();
         setSeekOverride(null);
-        setPlaybackAnchorIndex(0);
+        setPlaybackAnchorIndex(0, 0);
       }
       applyJobPatch(nextJob);
       setError(null);

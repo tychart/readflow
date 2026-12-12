@@ -10,6 +10,7 @@ import { PlayerProvider } from "./PlayerProvider";
 import {
   registerPlayerNavigate,
   resetPlayerStore,
+  setViewedJobId,
   usePlayerStore,
 } from "./player-store";
 
@@ -26,6 +27,14 @@ const media = vi.hoisted(() => ({
 vi.mock("../lib/media-source", () => ({
   useMediaSourcePlayer: () => media.player,
 }));
+
+/**
+ * The provider swaps the stream itself now (no route change), so this test
+ * observes the handoff at the loader boundary. The loader is covered by
+ * `load.test.ts`; here only the *decision* matters.
+ */
+const loadJobIntoPlayer = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("./load", () => ({ loadJobIntoPlayer }));
 
 interface PlayerOverrides {
   hasEnded?: boolean;
@@ -99,20 +108,22 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setViewedJobId(null);
   resetPlayerStore();
   registerPlayerNavigate(null);
   navigate.mockReset();
-  vi.clearAllMocks();
+  loadJobIntoPlayer.mockReset();
+  loadJobIntoPlayer.mockResolvedValue(true);
 });
 
-it("opens the next folder job when playback reaches the end", () => {
+it("hands the next folder job to the player when playback reaches the end", async () => {
   openTerminalJob();
   const { rerender } = render(
     <PlayerProvider>
       <p>reader</p>
     </PlayerProvider>,
   );
-  expect(navigate).not.toHaveBeenCalled();
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
 
   media.player = makePlayer({ hasEnded: true });
   act(() => {
@@ -123,8 +134,37 @@ it("opens the next folder job when playback reaches the end", () => {
     );
   });
 
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
+  // The listener is not looking at the chapter that ended, so the route stays
+  // where it is and only the audio moves on.
+  await act(async () => {});
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("follows the audio with the route only when the reader showed that chapter", async () => {
+  setViewedJobId("job-1");
+  openTerminalJob();
+  const { rerender } = render(
+    <PlayerProvider>
+      <p>reader</p>
+    </PlayerProvider>,
+  );
+
+  media.player = makePlayer({ hasEnded: true });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+
+  await act(async () => {});
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
   expect(navigate).toHaveBeenCalledTimes(1);
-  expect(navigate).toHaveBeenCalledWith("/jobs/job-2?play=1");
+  // No `?play=1`: the loader already started the audio.
+  expect(navigate).toHaveBeenCalledWith("/jobs/job-2");
 });
 
 it("advances from a terminal playhead when mobile omits end signals", () => {
@@ -145,7 +185,7 @@ it("advances from a terminal playhead when mobile omits end signals", () => {
     );
   });
 
-  expect(navigate).toHaveBeenCalledWith("/jobs/job-2?play=1");
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
 });
 
 it("does not advance when continuous play is off", () => {
@@ -166,7 +206,7 @@ it("does not advance when continuous play is off", () => {
     );
   });
 
-  expect(navigate).not.toHaveBeenCalled();
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
 });
 
 it("does not advance from the end of a job that has no next job", () => {
@@ -205,7 +245,7 @@ it("rechecks a finished job when folder metadata arrives after the end", () => {
       </PlayerProvider>,
     );
   });
-  expect(navigate).not.toHaveBeenCalled();
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
 
   // A mobile tab can miss the library update that supplies the folder
   // successor. The player must retry the already-observed end when that
@@ -222,7 +262,7 @@ it("rechecks a finished job when folder metadata arrives after the end", () => {
     });
   });
 
-  expect(navigate).toHaveBeenCalledWith("/jobs/job-2?play=1");
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
 });
 
 it("does not advance when a gap stopped the stream before the job's end", () => {
@@ -243,5 +283,5 @@ it("does not advance when a gap stopped the stream before the job's end", () => 
     );
   });
 
-  expect(navigate).not.toHaveBeenCalled();
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
 });

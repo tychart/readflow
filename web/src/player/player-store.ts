@@ -115,6 +115,48 @@ export function registerPlayerControls(next: PlayerControls | null): void {
 }
 
 /**
+ * Which job the reader is currently showing.
+ *
+ * The player itself never needs this — it owns its own job — but auto-advance
+ * does: the route follows the audio only when the reader was showing the
+ * chapter that just finished. A listener browsing another chapter while a book
+ * plays must not be yanked somewhere else when the book advances.
+ */
+let viewedJobId: string | null = null;
+
+export function setViewedJobId(jobId: string | null): void {
+  viewedJobId = jobId;
+}
+
+export function getViewedJobId(): string | null {
+  return viewedJobId;
+}
+
+/**
+ * Guards "load this job into the player" against the player it was started
+ * for going away. A load can await the job and its manifest for a while, and a
+ * logout (or a newer load) in that window must win: without this, a slow
+ * response resurrected the previous chapter, and in tests it leaked into the
+ * next one.
+ */
+let loadEpoch = 0;
+
+/** Start a load; anything older than the newest load is stale. */
+export function beginPlayerLoad(): number {
+  loadEpoch += 1;
+  return loadEpoch;
+}
+
+export function isPlayerLoadCurrent(epoch: number): boolean {
+  return epoch === loadEpoch;
+}
+
+/** Invalidate loads that are still in flight (logout, store reset). */
+export function cancelPlayerLoads(): void {
+  loadEpoch += 1;
+}
+
+/**
  * Drop the open document without unregistering the provider's controls.
  *
  * Used on logout and on a 401: the next playback flush would be rejected, and a
@@ -123,6 +165,7 @@ export function registerPlayerControls(next: PlayerControls | null): void {
  * mounted.
  */
 export function closePlayer(): void {
+  cancelPlayerLoads();
   controls?.pausePlayback();
   usePlayerStore.setState({
     ...IDLE_OUTPUTS,
@@ -140,6 +183,7 @@ export function closePlayer(): void {
 
 /** Test/reset hook: put the store back to its idle state. */
 export function resetPlayerStore(): void {
+  cancelPlayerLoads();
   controls = null;
   usePlayerStore.setState({
     ...IDLE_OUTPUTS,
@@ -180,7 +224,13 @@ interface PlayerStore extends PlayerOutputs {
     anchorOffsetSeconds: number;
     durationSeconds: number;
   }): void;
-  setAnchorIndex(index: number): void;
+  /**
+   * Move the stream's start. The offset is the new anchor chunk's job-timeline
+   * start and must be written with it: the player maps a pending seek through
+   * `jobSeconds - anchorOffsetSeconds`, so an index without its offset seeks to
+   * the wrong place and the playbar counts the offset twice.
+   */
+  setAnchorIndex(index: number, offsetSeconds: number): void;
   restartStream(): void;
   requestSeek(jobSeconds: number | null): void;
   seekApplied(): void;
@@ -250,9 +300,12 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       };
     }),
 
-  setAnchorIndex: (anchorIndex) =>
+  setAnchorIndex: (anchorIndex, anchorOffsetSeconds) =>
     set((state) =>
-      state.anchorIndex === anchorIndex ? state : { anchorIndex },
+      state.anchorIndex === anchorIndex &&
+      state.anchorOffsetSeconds === anchorOffsetSeconds
+        ? state
+        : { anchorIndex, anchorOffsetSeconds },
     ),
 
   restartStream: () =>

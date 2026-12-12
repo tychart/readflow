@@ -845,7 +845,7 @@ Important design rules:
 - `playIntent` is user intent, not identical to "the browser is currently making sound"
 - real playback state comes from the hook and must stay synchronized with the custom controls
 - **the player lives above the router**, in `PlayerProvider` (`web/src/player/`), not inside `ReaderPage` (see “App-level player” below). The `<audio>` element is created once by `ShadowAudio` and never remounted; navigation does not stop playback.
-- the reader writes only *inputs* (job, stream manifest, anchor, seek, intent) into `usePlayerStore` and reads the hook's *outputs* back through selectors. The provider mirrors the hook into the store once per commit and registers imperative controls in a module-level registry.
+- **only `player/load.ts` opens a job into the player** (`openJob` + `setSource` + the restore seek); the reader writes *imperatives* the user asks for (anchor/seek/intent) and reads the hook's *outputs* back through selectors. The provider mirrors the hook into the store once per commit and registers imperative controls in a module-level registry. See “One player, many documents”.
 
 ### Listening progress, position restore and auto-advance
 
@@ -859,11 +859,10 @@ are derived server-side (see “Library domain”). The client's job is narrower
   the WebSocket ping stays a low-latency scheduler hint. Reports flush every
   ~3 s, on pause/ended, on a seek being applied, and on `visibilitychange`/
   `pagehide`. Pending heard marks survive a failed report.
-- `ReaderPage` restores `job.progress.position_seconds` once per job: it sets the
-  playback anchor to the chunk at that position and a pending seek, so the
-  player rebuilds the stream there. The restore effect must run **after** the
-  `openJob`/`setSource` effects; running it before them let `openJob` reset the
-  anchor/seek (this was a real bug).
+- **`loadJobIntoPlayer` restores the position**, not the reader: it anchors on
+  the chunk containing `job.progress.position_seconds` and sets the pending seek
+  in the same call that opens the stream, so there is no ordering window between
+  "open" and "restore".
 - **A finished job restarts; it never resumes at its own end.** Finishing writes
   the end as the position, and mark-read moves it there deliberately. Resuming
   there ends instantly, and with continuous play that made auto-advance cascade:
@@ -872,16 +871,10 @@ are derived server-side (see “Library domain”). The client's job is narrower
   `reader-model.ts` owns the rule (start for a finished job, resume otherwise;
   an unfinished job's "known duration" is only the rendered part of a longer
   document, so being near it means nothing).
-- **The restore effect always re-establishes the anchor, including when the job
-  opens from the top.** The anchor is job-scoped, and the store's `openJob`
-  reset does not survive the commit that adopts the incoming detail: the
-  `setSource` effect declared above it still writes the *outgoing* job's anchor
-  index in that same commit. Because chunk indexes exist in every job, that
-  stale index is accepted, so auto-advance used to open the next job on whatever
-  chunk the previous one ended on (listening to the last chunk of section 1
-  started section 2 at its last chunk). The restore effect is declared last and
-  is the single owner of the anchor for a new document — do not turn its
-  `savedPosition <= 1` case back into an early `return`.
+- **The loader is the single owner of the anchor for a new document**,
+  including when it opens from the top. The anchor is job-scoped, and chunk
+  indexes exist in every job, so a stale index is silently "valid": auto-advance
+  once opened the next book on whatever chunk the previous one ended on.
 - Heard ✓ marks come from `job.progress.heard_chunks` (memoized into a Set), not
   from playback position. The block's dimmed "played" styling still follows the
   playhead; the ✓ is the persisted truth.
@@ -894,9 +887,14 @@ are derived server-side (see “Library domain”). The client's job is narrower
   `hasEnded` (mirrored into the player store). It requires a terminal job, the
   job's **real** end (`anchorOffset + renderedDuration` must reach
   `durationSeconds`, so stopping at a gap is not "finished"), a server-provided
-  `next_job_id`, and continuous play. `PlayerProvider` navigates to
-  `/jobs/<next>?play=1`; the reader consumes `play=1` once **for the job in the
-  route** and removes it from the URL.
+  `next_job_id`, and continuous play. `PlayerProvider` then **loads the next job
+  into the player itself** (`loadJobIntoPlayer(next, {autoplay: true})`) instead
+  of navigating: the audio must move on with the screen off, and mounting the
+  next book's document in the background would fetch and render thousands of
+  blocks for nothing. The *route* follows only when it was showing the chapter
+  that ended (`getViewedJobId()`), so a listener browsing elsewhere is not
+  yanked. `?play=1` remains the explicit "open this chapter and play it" signal
+  from the library; the reader consumes it once **for the job in the route**.
 - Do not move auto-advance back into the `ended`/`pause`/intent handlers. The
   common end on MSE is the hook's terminal reconcile (the browser never fires
   `ended`), which pauses the element; the `pause` handler clears `playIntent`
@@ -1044,6 +1042,67 @@ Rules that are easy to break:
 - `openJob` must never leave the stream of a *different* job attached; the
   provider passes the new manifest/anchor and the hook's stream key includes the
   job id + epoch + anchor.
+
+### One player, many documents (playback is not the route)
+
+**The player owns the chapter that is playing; the route is a document you are
+looking at.** They are the same thing only while you are listening to what you
+are reading, and the two must not be conflated again: every time the reader
+wrote the player from its own state, opening a chapter silently replaced the
+stream and stopped the book that was playing.
+
+- `usePlayerStore.job` is the now-playing job. `player/load.ts`
+  (`loadJobIntoPlayer(jobId, { autoplay, positionSeconds?, preloaded? })`) is the
+  **only** thing that opens one: it fetches (or accepts) the job + manifest,
+  derives the anchor/stream/duration with the pure helpers, and writes
+  `openJob` → `setSource` → `requestSeek` → `setPlayIntent` in one synchronous
+  block. Callers: the reader's "Play chapter", the `?play=1` deep link, the
+  library's play actions, and auto-advance.
+- **The reader adopts a chapter only when the player is idle.** Opening a
+  chapter with nothing loaded (fresh page, deep link, library row) hands it to
+  the player paused at its saved position, so Play works immediately. Once
+  anything is loaded, the route is just a document and opening another chapter
+  changes nothing about the audio.
+- `isPlaybackJob = playerJobId === jobId` gates **everything**: every player
+  output the reader reads is neutralised when false (`playIntent`,
+  `hasEnded`, `currentTimeSeconds`, `renderedDurationSeconds`, `playerState`,
+  …), `activeProgress` becomes empty, and the two writer effects (job metadata
+  and stream manifest) return early. Do not add a player read in `ReaderPage`
+  that skips this gate; that is how another chapter's buffer or spinner shows up
+  on this one.
+  - In that mode the playbar shows the document's rendered audio
+    (`downloadableChunks`) and the position playback would resume from, instead
+    of a live playhead.
+  - Transport actions on a chapter that is not loaded first **load it there**:
+    Play loads and starts it; a seek/jump loads it *paused* (only Play starts
+    audio). Both are explicit actions on this document, so switching is
+    intended — nothing implicit ever touches the playing chapter.
+- **Two writer effects stay**, both gated on `isPlaybackJob`:
+  `openJob` for metadata (a job becomes terminal while it is loaded, and the
+  player's end/auto-advance rules read `isTerminal`/`nextJobId`) and `setSource`
+  for the stream manifest (the scheduler appends chunks while you listen).
+  Dropping the metadata sync left a finished job playing forever; dropping the
+  manifest sync left the reader spinning on a chunk that had already arrived.
+- **Setting the anchor moves its offset**: `setAnchorIndex(index, offsetSeconds)`
+  writes both. The player maps a pending seek through
+  `jobSeconds - anchorOffsetSeconds` and the playbar adds the offset back to the
+  stream clock, so an index without its offset both seeks to the wrong place and
+  counts the offset twice.
+- **A load can be overtaken.** `loadJobIntoPlayer` takes an epoch
+  (`beginPlayerLoad`/`isPlayerLoadCurrent`); `closePlayer()` and
+  `resetPlayerStore()` bump it. A response that lands after logout therefore
+  writes nothing instead of resurrecting the previous chapter. Keep that check
+  after every `await` in a loader.
+- `MiniPlayer` is the transport on non-reader routes. The reader page showing a
+  *different* chapter currently has no "now playing" indicator beyond its own
+  controls — that is a known gap, not a bug to work around by re-coupling.
+
+Tests: `player/load.test.ts` (anchor/offset, finished-job restart, idempotent
+re-load, epoch guard, no activation for a paused load),
+`PlayerProvider.auto-advance.test.tsx` (the loader is called; the route follows
+only when the reader showed the ending chapter), and
+`ReaderPage.test.tsx` → “browsing another chapter never interrupts the one that
+is playing”.
 
 ### The audio element lives in a shadow root (media-speed extensions)
 

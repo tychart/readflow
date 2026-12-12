@@ -1369,7 +1369,9 @@ test("highlights the chunk under the playhead without remounting the other block
       ?.getAttribute("data-chunk-state");
 
   // Playback starts at 0, so the first chunk is the active one.
-  expect(chunkState(0)).toBe("active");
+  // The chapter is adopted into the player asynchronously, so give that one
+  // tick before asserting its playhead styling.
+  await waitFor(() => expect(chunkState(0)).toBe("active"));
   const untouchedBlock = container.querySelector('[data-chunk-block="2"]');
   expect(untouchedBlock).not.toBeNull();
 
@@ -3072,7 +3074,9 @@ test("does not let a foreground refresh for the old route block navigation", asy
   releaseOldRefresh();
 
   await screen.findByText("Second book");
-  expect(usePlayerStore.getState().job?.id).toBe("job-2");
+  // Opening a chapter is only viewing it now: the player keeps the chapter it
+  // was already playing unless the listener asks for this one.
+  expect(usePlayerStore.getState().job?.id).toBe("job-1");
 });
 
 test("auto-advance opens the next job at its first chunk", async () => {
@@ -3170,6 +3174,81 @@ test("auto-advance opens the next job at its first chunk", async () => {
   expect(usePlayerStore.getState().anchorIndex).toBe(0);
   expect(usePlayerStore.getState().anchorOffsetSeconds).toBe(0);
   expect(usePlayerStore.getState().pendingSeekJobSeconds).toBeNull();
+});
+
+test("browsing another chapter never interrupts the one that is playing", async () => {
+  seedStore();
+  const user = userEvent.setup();
+  const chunksFor = (jobId: string) =>
+    buildTextChunks(2).map((chunk) => ({
+      ...chunk,
+      segment_url: `/api/jobs/${jobId}/chunks/${chunk.index}`,
+    }));
+  const jobOne = {
+    ...buildReaderJobWithChunks(chunksFor("job-1"), "completed"),
+    id: "job-1",
+    title: "First book",
+    next_job_id: "job-2",
+  };
+  const jobTwo = {
+    ...buildReaderJobWithChunks(chunksFor("job-2"), "completed"),
+    id: "job-2",
+    title: "Second book",
+    previous_job_id: "job-1",
+  };
+
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    for (const job of [jobOne, jobTwo]) {
+      if (url.endsWith(`/api/jobs/${job.id}`)) {
+        return { ok: true, json: async () => job };
+      }
+      if (url.endsWith(`/api/jobs/${job.id}/manifest`)) {
+        return {
+          ok: true,
+          json: async () => buildManifestFromChunks(job.chunks),
+        };
+      }
+    }
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  renderReader(
+    <MemoryRouter initialEntries={["/jobs/job-1"]}>
+      <Routes>
+        <Route
+          element={
+            <>
+              <ReaderPage />
+              <NavigateProbe to="/jobs/job-2" />
+            </>
+          }
+          path="/jobs/:jobId"
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  await screen.findByText("First book");
+  // Listening to chapter one.
+  await user.click(screen.getByRole("button", { name: /^Play$/ }));
+  await waitFor(() => expect(usePlayerStore.getState().playIntent).toBe(true));
+  const playingJobId = usePlayerStore.getState().job?.id;
+
+  // …then opening another chapter.
+  await user.click(screen.getByRole("button", { name: "Go" }));
+  await screen.findByText("Second book");
+
+  // The player is untouched: same chapter, still playing.
+  expect(usePlayerStore.getState().job?.id).toBe(playingJobId);
+  expect(usePlayerStore.getState().playIntent).toBe(true);
+  // This document has no playhead of its own, so its transport offers Play.
+  expect(screen.getByRole("button", { name: /^Play$/ })).toBeInTheDocument();
+
+  // Asking for *this* chapter is explicit, and switches the audio to it.
+  await user.click(screen.getByRole("button", { name: /^Play$/ }));
+  await waitFor(() => expect(usePlayerStore.getState().job?.id).toBe("job-2"));
+  expect(usePlayerStore.getState().playIntent).toBe(true);
 });
 
 test("starts a job at the top of the page", async () => {
