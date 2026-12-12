@@ -18,8 +18,11 @@ from app.jobs.models import (
 )
 from app.jobs.recovery import (
     AudioExists,
+    MediaLoss,
     RecoveryPlan,
     RecoveryResult,
+    interrupted_only,
+    missing_audio_only,
     plan_startup_recovery,
 )
 from app.library.progress import heard_seconds
@@ -705,6 +708,8 @@ class JobManager:
     async def recover_after_restart(
         self,
         audio_exists: AudioExists | None = None,
+        *,
+        allow_mass_loss: bool = False,
     ) -> RecoveryResult:
         """Repair the state a crashed process left behind.
 
@@ -712,6 +717,16 @@ class JobManager:
         observe an interrupted chunk as in-flight. The decision is
         `app.jobs.recovery.plan_startup_recovery` (pure); this only applies it,
         one transaction per job, so one malformed job cannot block the rest.
+
+        Two passes, on purpose. The first repairs what can never be wrong —
+        interrupted renders and a listener flag that outlived its tab — and only
+        *counts* the takes whose audio is missing. If that count looks like a
+        whole library rather than an accident (`MediaLoss.is_suspicious`) the
+        second pass is skipped and `refused_mass_loss` is reported: requeueing
+        hundreds of finished chunks because the process was pointed at the wrong
+        (or an empty) media root re-renders a library for no reason, and the
+        audio is usually still there. `allow_mass_loss` is the operator's
+        explicit "yes, the audio really is gone".
 
         A **written chunk is never re-rendered as long as its audio is intact**:
         only chunks left `RENDERING` (the batch died with the process) and takes
@@ -734,23 +749,48 @@ class JobManager:
         recovered: list[str] = []
         requeued = 0
         missing_audio = 0
+        written = 0
+        awaiting_missing_audio: list[str] = []
         for job_id in job_ids:
             async with self._db.transaction() as uow:
                 job = await uow.jobs.get_any(job_id, include_deleted=True)
                 if job is None:
                     continue
                 plan = plan_startup_recovery(job, audio_exists)
-                if not plan.needed:
-                    continue
-                await self._apply_recovery_plan(uow, job, plan)
-                recovered.append(job.id)
-                requeued += len(plan.requeue)
+                written += sum(
+                    1 for chunk in job.active_chunks() if chunk.status == ChunkStatus.WRITTEN
+                )
                 missing_audio += len(plan.missing_audio)
+                if plan.missing_audio:
+                    awaiting_missing_audio.append(job.id)
+                repaired = interrupted_only(plan)
+                if not repaired.needed:
+                    continue
+                await self._apply_recovery_plan(uow, job, repaired)
+                recovered.append(job.id)
+                requeued += len(repaired.requeue)
+        media_loss = MediaLoss(missing=missing_audio, written=written)
+        refused = media_loss.is_suspicious and not allow_mass_loss
+        if not refused:
+            for job_id in awaiting_missing_audio:
+                async with self._db.transaction() as uow:
+                    job = await uow.jobs.get_any(job_id, include_deleted=True)
+                    if job is None:
+                        continue
+                    plan = plan_startup_recovery(job, audio_exists)
+                    if not plan.missing_audio:
+                        continue
+                    await self._apply_recovery_plan(uow, job, missing_audio_only(plan))
+                    if job.id not in recovered:
+                        recovered.append(job.id)
+                    requeued += len(plan.missing_audio)
         return RecoveryResult(
             examined=len(job_ids),
             recovered=tuple(recovered),
             requeued_chunks=requeued,
-            missing_audio_chunks=missing_audio,
+            missing_audio_chunks=0 if refused else missing_audio,
+            media_loss=media_loss,
+            refused_mass_loss=refused,
         )
 
     async def _apply_recovery_plan(self, uow: UnitOfWork, job: Job, plan: RecoveryPlan) -> None:

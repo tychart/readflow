@@ -45,6 +45,30 @@ class RecoveryPlan:
         return bool(self.requeue or self.missing_audio or self.clear_listener)
 
 
+# A restart that finds *most* of the library's audio missing is far more likely
+# to be pointed at the wrong volume than to have lost hundreds of files at once,
+# and requeueing it silently re-renders a whole library. Above this share
+# recovery refuses and says so instead (`RecoveryResult.refused_mass_loss`).
+MASS_LOSS_MINIMUM_CHUNKS = 25
+MASS_LOSS_SHARE = 2  # `missing * MASS_LOSS_SHARE >= written`, i.e. at least half
+
+
+@dataclass(frozen=True, slots=True)
+class MediaLoss:
+    """How much of the rendered library a restart believes it cannot find."""
+
+    missing: int = 0
+    written: int = 0
+
+    @property
+    def is_suspicious(self) -> bool:
+        """True when "the audio is gone" is more plausibly "the root is wrong"."""
+        return (
+            self.missing >= MASS_LOSS_MINIMUM_CHUNKS
+            and self.missing * MASS_LOSS_SHARE >= self.written
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class RecoveryResult:
     """Which jobs the reconciliation changed (empty on a clean shutdown)."""
@@ -57,6 +81,30 @@ class RecoveryResult:
     # from the log instead of by inspecting the queue.
     requeued_chunks: int = 0
     missing_audio_chunks: int = 0
+    # Rendered takes the restart could not find, counted against every written
+    # take, so a call site can report (or refuse) a whole-library loss.
+    media_loss: MediaLoss = MediaLoss()
+    # True when the loss looked like a misconfigured media root and recovery
+    # therefore left the takes alone instead of re-rendering the library.
+    refused_mass_loss: bool = False
+
+
+def interrupted_only(plan: RecoveryPlan) -> RecoveryPlan:
+    """The part of a plan that repairs state without discarding rendered work.
+
+    Kept separate so a restart can always recover interrupted renders even when
+    it refuses to believe that the audio of hundreds of chunks disappeared.
+    """
+    missing = {id(chunk) for chunk in plan.missing_audio}
+    return RecoveryPlan(
+        requeue=tuple(chunk for chunk in plan.requeue if id(chunk) not in missing),
+        clear_listener=plan.clear_listener,
+    )
+
+
+def missing_audio_only(plan: RecoveryPlan) -> RecoveryPlan:
+    """Just the takes whose audio vanished, for the deferred second pass."""
+    return RecoveryPlan(requeue=plan.missing_audio, missing_audio=plan.missing_audio)
 
 
 def plan_startup_recovery(

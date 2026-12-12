@@ -131,6 +131,10 @@ class Settings(BaseSettings):
     # 64 MiB covers full-length books (War and Peace is ~3 MiB of text) with
     # plenty of headroom while still bounding in-memory jobs.
     max_source_bytes: int = 64 * 1024 * 1024
+    # Startup recovery refuses to requeue a *whole library* of rendered takes
+    # whose audio it cannot find, because that is nearly always a wrong or empty
+    # media root rather than real loss. This is the operator's override.
+    recovery_allow_mass_loss: bool = False
     # ── Auth and sessions ──────────────────────────────────────────────────
     # auto: Secure only when the request arrived over HTTPS (honours
     # X-Forwarded-Proto). always/never force it, for odd proxy setups.

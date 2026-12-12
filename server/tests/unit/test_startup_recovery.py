@@ -14,6 +14,7 @@ a restart can actually produce, plus the properties that matter most:
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 
 from app.chunking.planner import ChunkPlan
@@ -21,7 +22,7 @@ from app.core.config import Settings
 from app.db.memory import MemoryDatabase
 from app.jobs.manager import JobManager
 from app.jobs.models import ChunkRecord, ChunkStatus, Job, JobStatus
-from app.jobs.recovery import plan_startup_recovery
+from app.jobs.recovery import MediaLoss, plan_startup_recovery
 from app.media.store import MediaStore
 
 
@@ -291,3 +292,76 @@ async def test_a_trashed_job_is_repaired_too() -> None:
     assert chunk is not None and chunk.status == ChunkStatus.PLANNED
     # Still in the trash: repair must not resurrect it into the library.
     assert repaired.deleted_at == 1.0
+
+
+async def test_a_whole_library_of_missing_audio_is_refused_not_requeued() -> None:
+    """Pointing the process at the wrong media root must not re-render a library.
+
+    Every written take reporting missing audio is a misconfiguration signal, not
+    a coincidence: requeueing it discards the record of hundreds of finished
+    chunks and re-renders them, while their files are usually still on the real
+    volume.
+    """
+    manager = _manager()
+    store = _store(Path(tempfile.mkdtemp()))
+    job = await _job_with_rendered_audio(manager, store, chunks_rendered=30)
+    other_root = _store(Path(tempfile.mkdtemp()))
+
+    result = await manager.recover_after_restart(other_root.chunk_files_exist)
+
+    assert result.refused_mass_loss is True
+    assert result.requeued_chunks == 0
+    assert result.missing_audio_chunks == 0
+    assert result.media_loss.missing == 30
+    assert result.media_loss.written == 30
+    unchanged = await manager.get_job(job.id)
+    assert all(chunk.status == ChunkStatus.WRITTEN for chunk in unchanged.active_chunks())
+    assert [chunk.duration_seconds for chunk in unchanged.active_chunks()] == [10.0] * 30
+    assert unchanged.total_chunks_completed == 30
+
+
+async def test_the_operator_can_accept_a_real_library_loss() -> None:
+    manager = _manager()
+    store = _store(Path(tempfile.mkdtemp()))
+    job = await _job_with_rendered_audio(manager, store, chunks_rendered=30)
+    other_root = _store(Path(tempfile.mkdtemp()))
+
+    result = await manager.recover_after_restart(other_root.chunk_files_exist, allow_mass_loss=True)
+
+    assert result.refused_mass_loss is False
+    assert result.requeued_chunks == 30
+    assert result.missing_audio_chunks == 30
+    requeued = await manager.get_job(job.id)
+    assert all(chunk.status == ChunkStatus.PLANNED for chunk in requeued.active_chunks())
+
+
+async def test_interrupted_renders_are_still_repaired_when_mass_loss_is_refused() -> None:
+    """A refused loss must not also abandon the chunks the crash really killed."""
+    manager = _manager()
+    store = _store(Path(tempfile.mkdtemp()))
+    job = await _job_with_rendered_audio(manager, store, chunks_rendered=30, planned_extra=1)
+    tail = (await manager.get_job(job.id)).active_chunk(30)
+    assert tail is not None
+    await manager.mark_chunk_rendering(tail)
+
+    other_root = _store(Path(tempfile.mkdtemp()))
+    result = await manager.recover_after_restart(other_root.chunk_files_exist)
+
+    assert result.refused_mass_loss is True
+    assert result.requeued_chunks == 1
+    repaired = await manager.get_job(job.id)
+    interrupted = repaired.active_chunk(30)
+    assert interrupted is not None
+    assert interrupted.status == ChunkStatus.PLANNED
+    first = repaired.active_chunk(0)
+    assert first is not None
+    assert first.status == ChunkStatus.WRITTEN
+
+
+def test_media_loss_is_suspicious_only_above_the_threshold() -> None:
+    assert MediaLoss(missing=24, written=24).is_suspicious is False
+    assert MediaLoss(missing=25, written=25).is_suspicious is True
+    # Half the written takes is the share that stops looking like an accident.
+    assert MediaLoss(missing=30, written=100).is_suspicious is False
+    assert MediaLoss(missing=50, written=100).is_suspicious is True
+    assert MediaLoss(missing=0, written=0).is_suspicious is False

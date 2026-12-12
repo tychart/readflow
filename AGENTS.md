@@ -2438,6 +2438,20 @@ purging a job from the trash is what removes its directory.
 
 Startup reconciliation (`app/jobs/recovery.py` + `JobManager.recover_after_restart`) therefore has exactly two jobs: requeue chunks left `RENDERING` (the batch died with the process, and the attempt is not charged), and requeue written takes whose audio is gone (clearing their duration/position). `RecoveryResult` reports `requeued_chunks` / `missing_audio_chunks`, and `app.py` logs both — "it is re-rendering everything again" must be answerable from the log. `server/main.py` configures `logging.basicConfig` because uvicorn configures only its own loggers, so every `app.*` INFO record (that summary included) used to be silently dropped.
 
+**A restart that cannot see the audio must not re-render the library.** This
+happened for real (twice): a process booted with the wrong/empty media root,
+startup recovery concluded that *every* written take had lost its audio, zeroed
+their durations and requeued ~600 finished chunks — while the files were sitting
+on disk. `MediaLoss.is_suspicious` (`(job = at least 25 missing) and at least
+half of the written takes`) now catches that: `recover_after_restart` applies
+only the repairs that can never be wrong (interrupted `RENDERING`, a stale
+listener flag) and **refuses** the missing-audio pass, returning
+`refused_mass_loss` so `app.py` logs an error naming `READFLOW_MEDIA_DIR`.
+`READFLOW_RECOVERY_ALLOW_MASS_LOSS=1` is the operator's explicit override for a
+volume that really did die. A chunk whose audio is gone but whose files exist is
+recoverable by re-marking it written and re-deriving durations — never by
+silently re-rendering it.
+
 Deliberate non-goals, per the user: no adoption of orphaned audio whose DB write was lost, and no migration tooling for an old media root. Losing one in-flight batch (~8 chunks, under a minute of GPU) is acceptable; extra recovery paths are not. `_write_durable` and the derived-path rule are what make a restart cheap, and both are pinned by `tests/unit/test_media.py` (required root, atomic rename leaving the previous file and no debris, segment+init requirement) and `tests/unit/test_startup_recovery.py` (a restart with intact audio re-renders nothing; moving the media root does not lose audio; a missing init requeues the job; recovery is idempotent).
 
 ### Download formats

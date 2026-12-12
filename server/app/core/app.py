@@ -75,8 +75,22 @@ def create_app() -> FastAPI:
         # chunk whose audio is intact is never touched, so a restart resumes
         # exactly where rendering stopped.
         recovery = await services.scheduler_jobs.recover_after_restart(
-            services.media_store.chunk_files_exist
+            services.media_store.chunk_files_exist,
+            allow_mass_loss=settings.recovery_allow_mass_loss,
         )
+        if recovery.refused_mass_loss:
+            # Nothing was requeued: re-rendering a library because this process
+            # cannot see its audio is worse than leaving the takes alone.
+            logger.error(
+                "Refusing to requeue %d written chunk(s): %d of %d rendered takes "
+                "report missing audio, so the media root is more likely wrong than "
+                "the audio gone (READFLOW_MEDIA_DIR=%s). Nothing was requeued; set "
+                "READFLOW_RECOVERY_ALLOW_MASS_LOSS=1 to accept the loss.",
+                recovery.media_loss.missing,
+                recovery.media_loss.missing,
+                recovery.media_loss.written,
+                settings.media_dir,
+            )
         if recovery.recovered:
             logger.info(
                 "Recovered %d of %d job(s) after restart: %d chunk(s) requeued, "
