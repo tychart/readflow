@@ -588,14 +588,83 @@ test("surfaces autoplay blocking when automatic resume is rejected by the browse
     );
   }
 
-  const { container } = render(<Harness />);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { container } = render(<Harness />);
 
-  await waitFor(() =>
-    expect(container.firstChild).toHaveAttribute(
-      "data-autoplay-blocked",
-      "yes",
-    ),
-  );
+    // A refusal is retried with a doubling delay before it is surfaced: an OS
+    // moving audio focus during a background hand-off refuses briefly.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(container.firstChild).toHaveAttribute("data-autoplay-blocked", "no");
+    expect(blockedPlay.mock.calls.length).toBeGreaterThan(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await waitFor(() =>
+      expect(container.firstChild).toHaveAttribute(
+        "data-autoplay-blocked",
+        "yes",
+      ),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("retries an automatic play that a hidden page was refused", async () => {
+  // The phone chapter hand-off: the OS refuses the new playback session while
+  // the page is hidden, then allows it a moment later. One refusal must not be
+  // final, or the next chapter is loaded and silent forever.
+  let bufferedEnd = 0;
+  let refusalsLeft = 2;
+  const play = vi.fn(async () => {
+    if (refusalsLeft > 0) {
+      refusalsLeft -= 1;
+      throw new DOMException("blocked", "NotAllowedError");
+    }
+    return undefined;
+  });
+
+  installBufferedAudioState(() => bufferedEnd);
+  installRecordingMediaSource([], () => bufferedEnd);
+  HTMLMediaElement.prototype.play = play;
+
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/init")) {
+      bufferedEnd = 0.5;
+      return { ok: true, arrayBuffer: async () => new Uint8Array([9]).buffer };
+    }
+    bufferedEnd = 3;
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  function Harness() {
+    const { audioRef, isAutoplayBlocked } = useMediaSourcePlayer({
+      jobId: "job-1",
+      manifest: buildManifest([0]),
+      playbackAnchorIndex: 0,
+      playIntent: true,
+      isTerminal: true,
+    });
+    return (
+      <div data-autoplay-blocked={isAutoplayBlocked ? "yes" : "no"}>
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { container } = render(<Harness />);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // Three attempts: refused, refused, accepted — and never surfaced as a
+    // block, because it recovered on its own.
+    expect(play.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(container.firstChild).toHaveAttribute("data-autoplay-blocked", "no");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("clamps custom timeline seeking to currently buffered audio", async () => {

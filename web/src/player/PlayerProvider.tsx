@@ -376,11 +376,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
     const handlePause = () => {
       const state = usePlayerStore.getState();
-      if (state.job?.isTerminal) {
-        state.setPlayIntent(false);
-        syncPlayback(true, false);
-        return;
-      }
+      // A pause is NOT the end of a chapter by itself. The engine can pause a
+      // stream while the page is hidden (Android suspends background playback,
+      // then lets it resume), and clearing the intent there killed the only
+      // signal that would have retried it — the listener had to wake the phone.
+      // Ending playback deliberately (the transport) sets the intent to false
+      // before calling `pause()`, and a terminal chapter that reaches its end
+      // has the intent cleared by the end effect below, so neither needs this.
       if (!state.playIntent) syncPlayback(true, false);
     };
     const handleWaiting = () =>

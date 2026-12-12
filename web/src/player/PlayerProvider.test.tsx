@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, expect, it } from "vitest";
 
@@ -57,4 +57,29 @@ it("keeps the audio element and the open job across a route change", () => {
   expect(hostAfter?.shadowRoot?.querySelector("audio")).toBe(audio);
   expect(usePlayerStore.getState().job?.id).toBe("job-1");
   expect(usePlayerStore.getState().durationSeconds).toBe(60);
+});
+
+it("keeps the play intent through an engine pause, so playback can resume", () => {
+  // Android suspends a background stream and then lets it resume. Treating that
+  // pause as "the listener stopped" cleared the only flag that retries it, and
+  // the chapter stayed silent until the screen came back on.
+  const { container } = render(
+    <PlayerProvider>
+      <OpenJob />
+    </PlayerProvider>,
+  );
+  const host = container.querySelector<HTMLElement>(
+    '[data-testid="reader-audio-host"]',
+  );
+  const audio = host?.shadowRoot?.querySelector("audio");
+  expect(audio).toBeTruthy();
+
+  act(() => {
+    usePlayerStore.getState().setPlayIntent(true);
+  });
+  act(() => {
+    audio?.dispatchEvent(new Event("pause"));
+  });
+
+  expect(usePlayerStore.getState().playIntent).toBe(true);
 });

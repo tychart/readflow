@@ -57,6 +57,20 @@ const TERMINAL_STALL_MS = 1500;
  * plenty for those decisions.
  */
 const PLAYBACK_HEARTBEAT_MS = 500;
+/**
+ * How many times an automatic `play()` is retried before the player tells the
+ * listener it is blocked.
+ *
+ * A background hand-off is a **new** playback session: Android refuses or
+ * suspends one that starts while the page is hidden, and usually lets it
+ * through a moment later. Treating the first refusal as final is what left the
+ * next chapter loaded but silent until the screen came back on. Delays double
+ * (1s, 2s, 4s, 8s, 10s ≈ 25s) and the budget resets whenever playback actually
+ * starts or the page becomes visible.
+ */
+const AUTO_PLAY_MAX_RETRIES = 5;
+const AUTO_PLAY_RETRY_BASE_MS = 1000;
+const AUTO_PLAY_RETRY_MAX_MS = 10000;
 
 export type PlayerState =
   | "idle"
@@ -389,6 +403,11 @@ export function useMediaSourcePlayer({
   const [hasEnded, setHasEnded] = useState(false);
   /** When a wanted playhead near a terminal chapter's end stopped moving. */
   const stalledAtEndSinceRef = useRef<number | null>(null);
+  /** Consecutive automatic-play refusals, and the pending retry timer. */
+  const autoPlayAttemptsRef = useRef(0);
+  const autoPlayTimerRef = useRef<number | null>(null);
+  /** Bumped to re-run the auto-play effect after a retry delay or on resume. */
+  const [autoPlayAttempt, setAutoPlayAttempt] = useState(0);
   const [playerState, setPlayerState] = useState<PlayerState>("idle");
   const [isAutoplayBlocked, setIsAutoplayBlocked] = useState(false);
   const [diagnostics, setDiagnostics] = useState<AudioDiagnostics>({
@@ -455,6 +474,9 @@ export function useMediaSourcePlayer({
 
   useEffect(() => {
     playIntentRef.current = playIntent;
+    const audio = audioRef.current;
+    if (audio) audio.autoplay = playIntent;
+    if (!playIntent) autoPlayAttemptsRef.current = 0;
   }, [playIntent]);
 
   useEffect(() => {
@@ -645,14 +667,23 @@ export function useMediaSourcePlayer({
     updatePlaybackState(true);
   }, [isTerminal, updatePlaybackState]);
 
+  /**
+   * Ask the element to play.
+   *
+   * Returns why it did not, because the three reasons are handled differently:
+   * `refused` (a policy/background refusal that is often temporary and worth
+   * retrying), `failed` (a real media error, surfaced once) and `played`.
+   */
   const attemptPlay = useCallback(
-    async (reason: "auto" | "user") => {
+    async (
+      reason: "auto" | "user",
+    ): Promise<"played" | "refused" | "failed"> => {
       const audio = audioRef.current;
       if (!audio || !isReady || !isStreamPrimed) {
-        return false;
+        return "failed";
       }
       if (!hasBufferedAhead(audio, bufferedUntilSeconds)) {
-        return false;
+        return "failed";
       }
 
       // Deliberately no `createMediaElementSource` routing here. Firefox bug
@@ -667,14 +698,19 @@ export function useMediaSourcePlayer({
         applyPlaybackRate(audio, playbackRateRef.current);
         setIsAutoplayBlocked(false);
         setLastPlayerError(null);
-        return true;
+        return "played";
       } catch (error) {
-        if (reason === "auto" && isAutoplayPolicyError(error)) {
-          setIsAutoplayBlocked(true);
-          setLastPlayerError(
-            "Playback blocked by browser; press play to resume.",
-          );
-          return false;
+        if (isAutoplayPolicyError(error)) {
+          // Only a deliberate user attempt is final. An automatic one is
+          // retried by the caller: the refusal is usually the OS moving audio
+          // focus during a background hand-off.
+          if (reason === "user") {
+            setIsAutoplayBlocked(true);
+            setLastPlayerError(
+              "Playback blocked by browser; press play to resume.",
+            );
+          }
+          return "refused";
         }
         if (isAutoplayPolicyError(error)) {
           setIsAutoplayBlocked(true);
@@ -685,7 +721,7 @@ export function useMediaSourcePlayer({
             "Unable to resume playback automatically",
           ),
         );
-        return false;
+        return "failed";
       }
     },
     [bufferedUntilSeconds, isReady, isStreamPrimed],
@@ -966,6 +1002,11 @@ export function useMediaSourcePlayer({
       playbackRate: 1,
     });
     safePause(audio);
+    // `autoplay` lets the engine continue on its own when the source is
+    // replaced (the chapter hand-off), which a hidden page is far more likely
+    // to honour than a scripted `play()`.
+    audio.preload = "auto";
+    audio.autoplay = playIntentRef.current;
     audio.src = objectUrl;
     // Assigning `src` restores `playbackRate` from `defaultPlaybackRate`, so
     // re-assert the listener's speed on the new stream.
@@ -1233,6 +1274,28 @@ export function useMediaSourcePlayer({
     };
   }, [isActuallyPlaying, isWaitingForData, playIntent, updatePlaybackState]);
 
+  const scheduleAutoPlayRetry = useCallback(() => {
+    if (autoPlayAttemptsRef.current >= AUTO_PLAY_MAX_RETRIES) {
+      // Out of budget: this needs the listener now (a real autoplay block, or
+      // an OS that will not give the audio back).
+      setIsAutoplayBlocked(true);
+      setLastPlayerError("Playback blocked by browser; press play to resume.");
+      return;
+    }
+    const delay = Math.min(
+      AUTO_PLAY_RETRY_BASE_MS * 2 ** autoPlayAttemptsRef.current,
+      AUTO_PLAY_RETRY_MAX_MS,
+    );
+    autoPlayAttemptsRef.current += 1;
+    if (autoPlayTimerRef.current !== null) {
+      window.clearTimeout(autoPlayTimerRef.current);
+    }
+    autoPlayTimerRef.current = window.setTimeout(() => {
+      autoPlayTimerRef.current = null;
+      setAutoPlayAttempt((attempt) => attempt + 1);
+    }, delay);
+  }, []);
+
   useEffect(() => {
     if (!playIntent || isAutoplayBlocked || pendingSeekTargetSeconds !== null) {
       return;
@@ -1247,9 +1310,18 @@ export function useMediaSourcePlayer({
     if (!audio.paused && !isWaitingForData) {
       return;
     }
-    void attemptPlay("auto");
+    void attemptPlay("auto").then((outcome) => {
+      if (outcome === "played") {
+        autoPlayAttemptsRef.current = 0;
+        return;
+      }
+      // `failed` is a media error the listener has to see; only a refusal is
+      // worth retrying, and a background hand-off is usually refused at first.
+      if (outcome === "refused") scheduleAutoPlayRetry();
+    });
   }, [
     attemptPlay,
+    autoPlayAttempt,
     bufferedUntilSeconds,
     isAutoplayBlocked,
     isReady,
@@ -1257,7 +1329,27 @@ export function useMediaSourcePlayer({
     isWaitingForData,
     playIntent,
     pendingSeekTargetSeconds,
+    scheduleAutoPlayRetry,
   ]);
+
+  // Coming back to the foreground is a fresh chance: a refusal that happened
+  // while hidden says nothing about now, and a suspended stream can resume.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      autoPlayAttemptsRef.current = 0;
+      setIsAutoplayBlocked(false);
+      setAutoPlayAttempt((attempt) => attempt + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (autoPlayTimerRef.current !== null) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (lastPlayerError) {
