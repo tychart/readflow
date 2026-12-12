@@ -2519,6 +2519,21 @@ screen-off browser streaming survives OS suspension — retain the reader's
 visibility/reconnect reconciliation path. See “Background playback with the
 screen off” for what the app itself has to do about that.
 
+**A stale shell looks exactly like an unfixed bug.** The worker is registered in
+*dev* too (`devOptions.enabled`), and `registerType: "prompt"` means a tab (or a
+phone resuming a PWA hours later) keeps running the cached shell until the
+waiting worker is accepted. So:
+
+- `web/src/lib/build-info.ts` exposes `__BUILD_ID__`, injected by
+  `vite.config.ts` (git sha in CI, otherwise the config-load timestamp). It is
+  shown in the reader settings sheet and in the reader diagnostics drawer.
+  **If that line is missing, the client is not running current code** — check
+  that before investigating a “still broken” report.
+- `pwa/updates.ts` re-checks for a new worker when the app becomes visible or
+  the window regains focus, so a resumed PWA gets the update prompt instead of
+  silently staying stale. It does not activate anything automatically (that
+  would tear down the active `MediaSource`).
+
 ### Background playback with the screen off (phone)
 
 Listening with the phone locked is the point of the app, and two browsers'

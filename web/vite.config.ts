@@ -6,6 +6,22 @@ import { VitePWA } from "vite-plugin-pwa";
 const backendHttpTarget = "http://127.0.0.1:8000";
 const backendWsTarget = "ws://127.0.0.1:8000";
 
+/**
+ * Identifies the code this bundle was built from.
+ *
+ * Shown in the app so "the phone behaves the same as before" can be answered
+ * with a fact: a PWA keeps running its cached shell until the waiting worker is
+ * accepted, so a stale client looks exactly like a bug that was not fixed.
+ */
+// `process` is not typed here (`@types/node` is deliberately not a dependency
+// of the web project), so read it structurally.
+const githubSha = (
+  globalThis as { process?: { env?: Record<string, string | undefined> } }
+).process?.env?.GITHUB_SHA;
+const buildId =
+  githubSha?.slice(0, 7) ??
+  new Date().toISOString().slice(0, 16).replace("T", " ");
+
 export default defineConfig(({ mode }) => {
   // Dev-only: Vite rejects a Host header it was not told about ("Blocked
   // request. This host (...) is not allowed"), which is what a reverse proxy in
@@ -14,6 +30,8 @@ export default defineConfig(({ mode }) => {
   const { HOST_URL = "" } = loadEnv(mode, "..", "");
 
   return {
+    // Inlined at build time, so it reports the code, not the request time.
+    define: { __BUILD_ID__: JSON.stringify(buildId) },
     plugins: [
       react(),
       tailwindcss(),

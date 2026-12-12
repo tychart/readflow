@@ -24,6 +24,7 @@ export interface NowPlaying {
   jobId: string | null;
   title: string | null;
   isTerminal: boolean;
+  nextJobId: string | null;
   /** Active (one take per index) chunks of the open chapter. */
   chunks: Chunk[];
   slots: TimelineSlotData[];
@@ -69,6 +70,7 @@ export function useNowPlaying(): NowPlaying {
       jobId: s.job?.id ?? null,
       title: s.job?.title ?? null,
       isTerminal: s.job?.isTerminal ?? false,
+      nextJobId: s.job?.nextJobId ?? null,
       chunks: s.chunks,
       manifest: s.manifest,
       anchorIndex: s.anchorIndex,
@@ -132,6 +134,7 @@ export function useNowPlaying(): NowPlaying {
     jobId: state.jobId,
     title: state.title,
     isTerminal: state.isTerminal,
+    nextJobId: state.nextJobId,
     chunks: state.chunks,
     slots,
     playheadSeconds:

@@ -6,6 +6,7 @@ import { PlaybackSpeedControl } from "../features/reader/PlaybackSpeedControl";
 import { useModalFocusTrap } from "../hooks/useModalFocusTrap";
 import { PLAYBACK_SHORTCUT_GUIDE } from "../hooks/usePlaybackShortcuts";
 import { useSheetDismissGesture } from "../hooks/useSheetDismissGesture";
+import { buildId } from "../lib/build-info";
 import { sheetBackdropOpacity } from "../lib/sheet-gesture";
 import type {
   ConveyorWindowSize,
@@ -353,6 +354,15 @@ export function ReaderSettingsMenu({
       >
         Reset to defaults
       </button>
+      {/* Which build this device is running. A PWA can keep serving its cached
+          shell until the update prompt is accepted, so "it still behaves the
+          same" is only answerable with this number. */}
+      <p
+        className="mt-2 text-center font-mono text-[10px] text-[var(--ink-secondary)]/70"
+        data-testid="settings-build-id"
+      >
+        ReadFlow · build {buildId}
+      </p>
     </div>
   );
 

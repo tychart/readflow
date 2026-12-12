@@ -30,6 +30,27 @@ describe("createPwaUpdateController", () => {
     expect(activate).toHaveBeenCalledOnce();
   });
 
+  test("re-checks for a new build when the app becomes visible again", async () => {
+    // A phone resuming the PWA must notice a deploy, otherwise it keeps serving
+    // the cached shell and looks like the fix was never applied.
+    const update = vi.fn().mockResolvedValue(undefined);
+    const getRegistration = vi.fn(async () => ({ update }) as never);
+    const updates = createPwaUpdateController(
+      () => async () => undefined,
+      getRegistration,
+    );
+    updates.start();
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+    expect(getRegistration).toHaveBeenCalled();
+  });
+
   test("registers at most once and stops notifying an unsubscribed listener", () => {
     let needRefresh: (() => void) | undefined;
     const register = vi.fn((options) => {

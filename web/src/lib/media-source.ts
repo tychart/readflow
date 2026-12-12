@@ -1113,18 +1113,26 @@ export function useMediaSourcePlayer({
       // "the stream ran out". Listener order does not matter either way —
       // `playIntentRef` only changes on the next commit.
       const audio = audioRef.current;
-      if (
-        audio &&
-        isTerminalRef.current &&
-        playIntentRef.current &&
-        pendingSeekSecondsRef.current === null &&
-        renderedDurationRef.current > PLAYABLE_EPSILON_SECONDS &&
+      // "At the end" means either nothing left to play ahead, or the element
+      // itself reporting it has no future data (readyState below
+      // HAVE_FUTURE_DATA) — an engine that pauses at the end can leave a sliver
+      // of buffered audio behind it.
+      const atRenderedEnd =
+        !!audio &&
         audio.currentTime >=
           Math.max(
             0,
-            renderedDurationRef.current - TERMINAL_END_EPSILON_SECONDS,
+            renderedDurationRef.current - TERMINAL_STALL_RANGE_SECONDS,
           ) &&
-        !hasBufferedAhead(audio, getBufferedEnd(audio))
+        (!hasBufferedAhead(audio, getBufferedEnd(audio)) ||
+          audio.readyState < 3);
+      if (
+        audio &&
+        atRenderedEnd &&
+        isTerminalRef.current &&
+        playIntentRef.current &&
+        pendingSeekSecondsRef.current === null &&
+        renderedDurationRef.current > PLAYABLE_EPSILON_SECONDS
       ) {
         setHasEnded(true);
         setIsWaitingForData(false);

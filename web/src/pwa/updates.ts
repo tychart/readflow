@@ -14,6 +14,17 @@ type RegisterPwaWorker = (options: {
   onNeedRefresh: () => void;
 }) => () => Promise<void>;
 
+type GetRegistration = () => Promise<ServiceWorkerRegistration | undefined>;
+
+function defaultGetRegistration(): Promise<
+  ServiceWorkerRegistration | undefined
+> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return Promise.resolve(undefined);
+  }
+  return navigator.serviceWorker.getRegistration();
+}
+
 /**
  * Builds a tab-local controller. Keeping its small state here, rather than in a
  * React component, lets the app shell survive route changes without registering
@@ -21,6 +32,7 @@ type RegisterPwaWorker = (options: {
  */
 export function createPwaUpdateController(
   register: RegisterPwaWorker,
+  getRegistration: GetRegistration = defaultGetRegistration,
 ): PwaUpdateController {
   const listeners = new Set<(updateReady: boolean) => void>();
   let hasRegistered = false;
@@ -30,6 +42,23 @@ export function createPwaUpdateController(
   const publish = () => {
     for (const listener of listeners) {
       listener(updateReady);
+    }
+  };
+
+  /**
+   * Ask the browser to re-check the worker script.
+   *
+   * A tab that was opened before a deploy (or a phone resuming a PWA hours
+   * later) otherwise keeps its cached shell until the browser decides to look,
+   * which reads exactly like "the fix did nothing". Checking when the app
+   * becomes visible turns that into an update prompt instead.
+   */
+  const checkForUpdate = async () => {
+    try {
+      const registration = await getRegistration();
+      await registration?.update();
+    } catch {
+      // Offline, or no worker in this browser: nothing to do.
     }
   };
 
@@ -44,6 +73,11 @@ export function createPwaUpdateController(
           publish();
         },
       });
+      const recheckWhenVisible = () => {
+        if (document.visibilityState === "visible") void checkForUpdate();
+      };
+      document.addEventListener("visibilitychange", recheckWhenVisible);
+      window.addEventListener("focus", recheckWhenVisible);
     },
 
     subscribe(listener) {

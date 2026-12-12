@@ -67,6 +67,22 @@ export interface ReaderSidebarProps {
   onCancelEdit: () => void;
 
   /* ── Player diagnostics ── */
+  /**
+   * The chapter the *player* has open, which is not always this page's job.
+   * These are the inputs to the end-of-chapter decision, so a stuck transition
+   * can be diagnosed from the phone instead of guessed at.
+   */
+  nowPlaying: {
+    jobId: string | null;
+    title: string | null;
+    isTerminal: boolean;
+    hasEnded: boolean;
+    renderedSeconds: number;
+    durationSeconds: number;
+    nextJobId: string | null;
+  };
+  /** Which build this client is running (a stale PWA looks like an unfixed bug). */
+  buildId: string;
   appendedChunksCount: number;
   playbackAnchorIndex: number;
   expectedNextChunkIndex: number | null;
@@ -122,6 +138,8 @@ export function ReaderSidebar({
   onStartEdit,
   onSaveEdit,
   onCancelEdit,
+  nowPlaying,
+  buildId,
   appendedChunksCount,
   playbackAnchorIndex,
   expectedNextChunkIndex,
@@ -458,6 +476,37 @@ export function ReaderSidebar({
             <span>
               {formatRelativeTime(lastRefreshAt)} via {lastRefreshReason}
             </span>
+          </div>
+          <div className="flex justify-between">
+            <span>Now playing</span>
+            <span data-testid="sidebar-now-playing">
+              {nowPlaying.jobId ?? "none"}
+              {nowPlaying.jobId && nowPlaying.jobId !== job?.id
+                ? " (other chapter)"
+                : " (this page)"}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span>Chapter ended</span>
+            <span>
+              {nowPlaying.hasEnded ? "yes" : "no"} ·{" "}
+              {nowPlaying.isTerminal ? "terminal" : "rendering"}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span>Rendered of total</span>
+            <span>
+              {nowPlaying.renderedSeconds.toFixed(1)}s /{" "}
+              {nowPlaying.durationSeconds.toFixed(1)}s
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span>Next chapter</span>
+            <span>{nowPlaying.nextJobId ?? "none"}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>Build</span>
+            <span className="font-mono">{buildId}</span>
           </div>
           <div className="flex justify-between">
             <span>Appended chunks</span>

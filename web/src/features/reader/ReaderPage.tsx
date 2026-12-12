@@ -22,6 +22,7 @@ import {
 import { useRuntimeStatus } from "../../hooks/useRuntimeStatus";
 import { useScrollProgressVar } from "../../hooks/useScrollProgress";
 import { ApiError, api } from "../../lib/api";
+import { buildId } from "../../lib/build-info";
 import { modelLabel } from "../../lib/models";
 import { isAtJobEnd } from "../../player/auto-advance";
 import { loadJobIntoPlayer } from "../../player/load";
@@ -1591,6 +1592,16 @@ export function ReaderPage() {
                 onStartEdit={handleStartEdit}
                 onSaveEdit={handleSaveEdit}
                 onCancelEdit={handleCancelEdit}
+                nowPlaying={{
+                  jobId: now.jobId,
+                  title: now.title,
+                  isTerminal: now.isTerminal,
+                  hasEnded: now.hasEnded,
+                  renderedSeconds: now.renderedSeconds,
+                  durationSeconds: now.durationSeconds,
+                  nextJobId: now.nextJobId,
+                }}
+                buildId={buildId}
                 appendedChunksCount={appendedChunksCount}
                 playbackAnchorIndex={playbackAnchorIndex}
                 expectedNextChunkIndex={expectedNextChunkIndex}
