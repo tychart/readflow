@@ -64,11 +64,10 @@ export function nextFocusTarget(
 /**
  * Keep Tab inside a modal panel while it is open.
  *
- * Only the phone settings sheet is modal (backdrop, scroll lock, portalled above
- * the dock), so only it opts in; the desktop popover is a non-modal popover and
- * must keep letting focus leave. The document-level listener is deliberate: if
- * focus somehow starts outside the panel, the first Tab pulls it back in instead
- * of walking through the page behind the backdrop.
+ * Every `Dialog` opts in: both layouts are modal (blurred backdrop, scroll lock,
+ * portalled above the app chrome). The document-level listener is deliberate:
+ * if focus somehow starts outside the panel, the first Tab pulls it back in
+ * instead of walking through the page behind the backdrop.
  */
 export function useModalFocusTrap(
   active: boolean,
