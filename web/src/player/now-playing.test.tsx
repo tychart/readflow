@@ -131,6 +131,22 @@ describe("useNowPlaying", () => {
     ).toBeNull();
   });
 
+  test("the playing slot follows the chapter's clock, not the stream's", () => {
+    openTwoChapters();
+    act(() => {
+      usePlayerStore.getState().syncOutputs({ currentTimeSeconds: 50 });
+      usePlayerStore.getState().setCurrentChapter("job-2");
+    });
+    const now = renderHook(() => useNowPlaying()).result.current;
+
+    // 10s into chapter two: its third chunk is the playing slot. Built from the
+    // stream clock (50s) every slot would read as played and none as playing,
+    // which is what made the strip's highlight lag behind the audio.
+    expect(now.slots.find((slot) => slot.state === "playing")?.chunkIndex).toBe(
+      2,
+    );
+  });
+
   test("re-anchors the range when the chapter cursor moves", () => {
     openTwoChapters();
     const { result } = renderHook(() => useNowPlaying());

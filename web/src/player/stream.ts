@@ -79,6 +79,9 @@ export async function ensureStreamAhead(): Promise<void> {
 async function refreshChapterChunks(chapter: PlaylistChapter): Promise<void> {
   const manifest = await api.getManifest(chapter.jobId).catch(() => null);
   if (!manifest) return;
+  // The listener may have moved on (or the store been reset) while this was in
+  // flight; writing then would apply this chapter's chunks to another stream.
+  if (!chapterByJobId(usePlayerStore.getState().chapters, chapter.jobId)) return;
   const chunks = writtenRunFromManifest(manifest);
   if (chunks.length <= chapter.chunks.length) return;
   usePlayerStore.getState().syncChapter({

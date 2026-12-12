@@ -115,13 +115,24 @@ export function useNowPlaying(): NowPlaying {
     [state.anchorIndex, state.chunks],
   );
 
+  /**
+   * The chapter's own clock: stream seconds rebased to its first chunk.
+   *
+   * The slot list is built from that chapter's chunks, which accumulate from
+   * zero, so every derivation that walks them must use this — not the raw
+   * stream time, which only coincides in the first chapter of a session.
+   */
+  const chapterSeconds = Math.max(
+    0,
+    state.currentTimeSeconds +
+      state.anchorOffsetSeconds -
+      state.chapterStartSeconds,
+  );
+
   const progress = useMemo(
     () =>
-      deriveActiveChunkProgress(
-        model.contiguousReadyChunks,
-        state.currentTimeSeconds,
-      ),
-    [model.contiguousReadyChunks, state.currentTimeSeconds],
+      deriveActiveChunkProgress(model.contiguousReadyChunks, chapterSeconds),
+    [chapterSeconds, model.contiguousReadyChunks],
   );
 
   const signature = chunkStateSignature(
@@ -164,12 +175,10 @@ export function useNowPlaying(): NowPlaying {
     durationSeconds: state.durationSeconds,
     chapterStartSeconds: state.chapterStartSeconds,
     chapterEndSeconds: state.chapterEndSeconds,
-    timelineSeconds: Math.max(
-      0,
-      (state.pendingSeekJobSeconds ??
-        state.currentTimeSeconds + state.anchorOffsetSeconds) -
-        state.chapterStartSeconds,
-    ),
+    timelineSeconds:
+      state.pendingSeekJobSeconds === null
+        ? chapterSeconds
+        : Math.max(0, state.pendingSeekJobSeconds - state.chapterStartSeconds),
     timelineRenderedSeconds: Math.max(
       0,
       Math.min(
