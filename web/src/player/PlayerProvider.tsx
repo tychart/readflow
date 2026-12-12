@@ -13,6 +13,11 @@ import { getReaderSettings } from "../state/reader-settings";
 import { resolveAutoAdvance } from "./auto-advance";
 import { collectHeardChunkIndexes } from "./heard";
 import {
+  clearNowPlaying,
+  publishNowPlaying,
+  registerNowPlayingCommands,
+} from "./media-session";
+import {
   playerNavigate,
   registerPlayerControls,
   usePlayerStore,
@@ -378,6 +383,94 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     playIntent,
     renderedDurationSeconds,
   ]);
+
+  // ── OS media integration (lock screen / notification / headset buttons) ───
+  // This is the driving-use-case transport: it has to work with the screen off
+  // and the phone in a pocket, so it goes through the same intent the on-screen
+  // controls use rather than touching the media element directly.
+  const resumeFromMediaSession = useCallback(() => {
+    const state = usePlayerStore.getState();
+    if (!state.job) return;
+    state.setPlayIntent(true);
+    if (!state.job.isTerminal) {
+      void api.activateJob(state.job.id).catch(() => undefined);
+    }
+    void requestUserGesturePlay();
+  }, [requestUserGesturePlay]);
+
+  const pauseFromMediaSession = useCallback(() => {
+    const state = usePlayerStore.getState();
+    state.setPlayIntent(false);
+    pausePlayback();
+    const current = state.job;
+    if (current && !current.isTerminal) {
+      void api.pauseJob(current.id).catch(() => undefined);
+    }
+  }, [pausePlayback]);
+
+  // An explicit next/previous skips the continuous-play setting on purpose:
+  // the listener asked for that chapter right now.
+  const openNeighbourJob = useCallback((direction: -1 | 1) => {
+    const current = usePlayerStore.getState().job;
+    const targetId =
+      direction > 0 ? current?.nextJobId : current?.previousJobId;
+    if (!targetId) return;
+    playerNavigate(`/jobs/${targetId}?play=1`);
+  }, []);
+
+  useEffect(() => {
+    registerNowPlayingCommands({
+      play: resumeFromMediaSession,
+      pause: pauseFromMediaSession,
+      next: () => openNeighbourJob(1),
+      previous: () => openNeighbourJob(-1),
+    });
+    return () => registerNowPlayingCommands(null);
+  }, [openNeighbourJob, pauseFromMediaSession, resumeFromMediaSession]);
+
+  // Publish the chapter and the playhead. The OS extrapolates the clock itself,
+  // so a second of staleness is invisible; metadata is only rewritten when the
+  // title changes (a new `MediaMetadata` per tick would churn the notification).
+  const lastPublishedRef = useRef({ signature: "", at: 0 });
+  useEffect(() => {
+    if (!job) {
+      clearNowPlaying();
+      return;
+    }
+    const signature = [
+      job.id,
+      job.title,
+      playIntent,
+      isActuallyPlaying,
+      job.nextJobId,
+      job.previousJobId,
+    ].join("|");
+    const now = Date.now();
+    if (
+      signature === lastPublishedRef.current.signature &&
+      now - lastPublishedRef.current.at < 1_000
+    ) {
+      return;
+    }
+    lastPublishedRef.current = { signature, at: now };
+    publishNowPlaying({
+      title: job.title ?? "ReadFlow",
+      durationSeconds,
+      positionSeconds: currentTimeSeconds + anchorOffsetSeconds,
+      playbackRate,
+      isPlaying: playIntent || isActuallyPlaying,
+    });
+  }, [
+    anchorOffsetSeconds,
+    currentTimeSeconds,
+    durationSeconds,
+    isActuallyPlaying,
+    job,
+    playbackRate,
+    playIntent,
+  ]);
+
+  useEffect(() => () => clearNowPlaying(), []);
 
   return (
     <>

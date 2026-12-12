@@ -31,6 +31,17 @@ const DEFAULT_PLAYBACK_RATE = 1;
  * be before we treat it as finished. Mirrors the reader's end-detection.
  */
 const TERMINAL_END_EPSILON_SECONDS = 0.5;
+/**
+ * How often the playback state is re-evaluated while playback is wanted.
+ *
+ * A hidden page gets **no animation frames** and `timeupdate` stops once the
+ * element stalls at the end of the stream, so a frame loop alone leaves nothing
+ * running exactly when a chapter finishes with the screen off: the terminal-end
+ * reconcile never fires, folder auto-advance never runs, and the streaming
+ * window stops being topped up. Browsers clamp hidden timers to ~1s, which is
+ * plenty for those decisions.
+ */
+const PLAYBACK_HEARTBEAT_MS = 500;
 
 export type PlayerState =
   | "idle"
@@ -1120,8 +1131,15 @@ export function useMediaSourcePlayer({
     };
 
     frameId = window.requestAnimationFrame(tick);
+    // The heartbeat is what keeps end detection, the auto-advance decision and
+    // the streaming window alive while the page is hidden (see the constant).
+    const heartbeatId = window.setInterval(
+      () => updatePlaybackState(),
+      PLAYBACK_HEARTBEAT_MS,
+    );
     return () => {
       window.cancelAnimationFrame(frameId);
+      window.clearInterval(heartbeatId);
     };
   }, [isActuallyPlaying, isWaitingForData, playIntent, updatePlaybackState]);
 

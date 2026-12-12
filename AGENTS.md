@@ -2354,7 +2354,53 @@ mini-player; preserve that placement. A reverse-proxied phone dev origin must
 be HTTPS (the operator already owns TLS); `localhost` is the browser-only
 exception. A PWA helps resume and installation but does **not** guarantee that
 screen-off browser streaming survives OS suspension — retain the reader's
-visibility/reconnect reconciliation path.
+visibility/reconnect reconciliation path. See “Background playback with the
+screen off” for what the app itself has to do about that.
+
+### Background playback with the screen off (phone)
+
+Listening with the phone locked is the point of the app, and two browsers'
+behaviour makes it fail in a way that looks like a network stall:
+
+- **A hidden page receives no `requestAnimationFrame` callbacks at all.**
+- **`timeupdate` stops as soon as the element stalls**, which is exactly what
+  happens when the last buffered chunk of a job runs out (MSE usually does not
+  fire `ended`).
+
+So the frame-loop-only playback tick left *nothing* running between “the last
+chunk finished” and “the listener turned the screen on”: the terminal-end
+reconcile never fired, folder auto-advance never ran, and the streaming window
+stopped being topped up. That is the reported “it sits on the next chapter until
+I wake the phone”.
+
+What guarantees background progress now:
+
+- **`PLAYBACK_HEARTBEAT_MS` (500ms) interval** in `useMediaSourcePlayer` runs
+  `updatePlaybackState` alongside the frame loop. It is what detects the end of
+  the stream, feeds the auto-advance rule and keeps the window topped up while
+  hidden. Browsers clamp hidden timers to ~1s, which is plenty; do not replace
+  it with rAF, and do not gate it on `document.visibilityState`.
+- **`mediaSession` integration** (`web/src/player/media-session.ts`, wired in
+  `PlayerProvider`): the chapter title, play/pause, and next/previous chapter
+  are available from the lock screen and headset buttons, and an active media
+  session is how the OS recognises the page as background media instead of
+  freezing it. Actions go through the same intent as the on-screen controls;
+  unimplemented actions (`seekbackward`, `seekto`, `stop`) are registered as
+  `null` so the lock screen never shows a dead control.
+- Playback reporting already flushes on `visibilitychange`/`pagehide`, and the
+  reader re-fetches on resume, so progress and job state reconcile after a
+  suspension.
+
+Still not guaranteed by any of this: an OS that kills the renderer outright
+(memory pressure, vendor battery saviours). Nothing on the page can prevent
+that; the resume path is what recovers afterwards. iOS Safari is weaker than
+Android here because it suspends a non-playing page aggressively — that is one
+of the reasons Chromium on Android is the reference target.
+
+Tests: `media-source.test.tsx` → “reconciles the end of the stream while the
+page is hidden (no animation frames)” (rAF is stubbed to never fire; the
+heartbeat alone must produce `ended`), and `media-session.test.ts` for the
+lock-screen surface.
 
 ## Local dev entry point: `scripts/dev.sh`
 

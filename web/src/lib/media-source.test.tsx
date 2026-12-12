@@ -1417,6 +1417,109 @@ test("reconciles a terminal job that stops at the end of the stream to ended (no
   cancelAnimationFrameSpy.mockRestore();
 });
 
+test("reconciles the end of the stream while the page is hidden (no animation frames)", async () => {
+  let bufferedEnd = 0;
+  let simulatedCurrentTime = 0;
+  const animationFrameCallbacks: FrameRequestCallback[] = [];
+
+  installBufferedAudioState(() => bufferedEnd);
+  installRecordingMediaSource([], () => bufferedEnd);
+  HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+  HTMLMediaElement.prototype.pause = vi.fn();
+
+  // A hidden page receives no animation frames at all. The frame loop therefore
+  // never runs, which is exactly the state a phone is in with the screen off.
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(
+    (callback: FrameRequestCallback) => {
+      animationFrameCallbacks.push(callback);
+      return animationFrameCallbacks.length;
+    },
+  );
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/init")) {
+      bufferedEnd = 0.5;
+      return { ok: true, arrayBuffer: async () => new Uint8Array([9]).buffer };
+    }
+    bufferedEnd = 4;
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  function Harness() {
+    const { audioRef, hasEnded, isActuallyPlaying, playerState } =
+      useMediaSourcePlayer({
+        jobId: "job-1",
+        manifest: buildManifest([0, 1]),
+        playbackAnchorIndex: 0,
+        playIntent: true,
+        isTerminal: true,
+      });
+
+    useEffect(() => {
+      const audio = audioRef.current;
+      if (!audio) {
+        return;
+      }
+      Object.defineProperty(audio, "currentTime", {
+        configurable: true,
+        get: () => simulatedCurrentTime,
+        set: (value: number) => {
+          simulatedCurrentTime = value;
+        },
+      });
+      Object.defineProperty(audio, "paused", {
+        configurable: true,
+        get: () => false,
+      });
+    }, [audioRef]);
+
+    return (
+      <div
+        data-ended={hasEnded ? "yes" : "no"}
+        data-playing={isActuallyPlaying ? "yes" : "no"}
+        data-state={playerState}
+      >
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  const { container } = render(<Harness />);
+  const audio = container.querySelector("audio");
+  expect(audio).not.toBeNull();
+
+  act(() => {
+    simulatedCurrentTime = 3.9;
+    audio?.dispatchEvent(new Event("play"));
+    audio?.dispatchEvent(new Event("timeupdate"));
+  });
+  await waitFor(() =>
+    expect(container.firstChild).toHaveAttribute("data-state", "playing"),
+  );
+
+  // The last chunk runs out. With the screen off nothing else happens: the
+  // element stops advancing, so `timeupdate` stops too — only the heartbeat can
+  // still notice. Without it a folder auto-advance could not fire until the
+  // listener turned the screen on.
+  act(() => {
+    simulatedCurrentTime = 4;
+    audio?.dispatchEvent(new Event("timeupdate"));
+  });
+
+  await waitFor(
+    () => expect(container.firstChild).toHaveAttribute("data-state", "ended"),
+    { timeout: 3_000 },
+  );
+  expect(container.firstChild).toHaveAttribute("data-ended", "yes");
+  expect(container.firstChild).toHaveAttribute("data-playing", "no");
+  // Nothing in this test ever ran an animation frame.
+  expect(animationFrameCallbacks.length).toBeGreaterThan(0);
+
+  vi.restoreAllMocks();
+});
+
 test("recognizes a mobile MSE pause at the terminal end without ended", async () => {
   let bufferedEnd = 0;
   let simulatedCurrentTime = 0;
