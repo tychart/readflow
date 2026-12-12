@@ -1,0 +1,160 @@
+import { useMemo } from "react";
+import { useShallow } from "zustand/shallow";
+
+import {
+  deriveActiveChunkProgress,
+  derivePlaybackModel,
+  deriveTimelineSlots,
+} from "../features/reader/reader-model";
+import type { PlayerState } from "../lib/media-source";
+import type { Chunk, JobManifest } from "../types/api";
+import type { TimelineSlotData } from "../types/timeline";
+import { usePlayerStore } from "./player-store";
+
+/**
+ * Everything a player surface needs to describe **the chapter that is playing**.
+ *
+ * This is the single view model behind the playbar, the phone dock and the
+ * mini-player. They are player surfaces, not reader surfaces: the chapter they
+ * show and control is the open one in `usePlayerStore`, whatever document the
+ * route happens to display. Showing the viewed document here instead is what
+ * made the bar lie whenever the listener browsed a different chapter.
+ */
+export interface NowPlaying {
+  jobId: string | null;
+  title: string | null;
+  isTerminal: boolean;
+  /** Active (one take per index) chunks of the open chapter. */
+  chunks: Chunk[];
+  slots: TimelineSlotData[];
+  /** Playhead in job-timeline seconds (the pending seek target wins). */
+  playheadSeconds: number;
+  /** End of the audio that can actually play, in job-timeline seconds. */
+  renderedSeconds: number;
+  /** The same value in stream coordinates (resets at the anchor). */
+  streamRenderedSeconds: number;
+  /** Total known duration of the chapter. */
+  durationSeconds: number;
+  isPlaying: boolean;
+  playIntent: boolean;
+  isWaitingForData: boolean;
+  isLoadingAudio: boolean;
+  isAutoplayBlocked: boolean;
+  isStreamPrimed: boolean;
+  hasEnded: boolean;
+  playbackRate: number;
+  playerState: PlayerState;
+  writtenChunks: number;
+}
+
+// Chunk *states* only move when the playhead crosses a boundary; the per-chunk
+// fill changes every tick. Key the slot derivation on the former so a playback
+// tick does not re-derive the whole timeline (see the reader's original note).
+function chunkStateSignature(
+  activeIndex: number | null,
+  played: number,
+): string {
+  return `${activeIndex ?? "none"}:${played}`;
+}
+
+function versionsOf(chunks: Chunk[]): Map<number, number> {
+  const versions = new Map<number, number>();
+  for (const chunk of chunks) versions.set(chunk.index, chunk.version);
+  return versions;
+}
+
+export function useNowPlaying(): NowPlaying {
+  const state = usePlayerStore(
+    useShallow((s) => ({
+      jobId: s.job?.id ?? null,
+      title: s.job?.title ?? null,
+      isTerminal: s.job?.isTerminal ?? false,
+      chunks: s.chunks,
+      manifest: s.manifest,
+      anchorIndex: s.anchorIndex,
+      anchorOffsetSeconds: s.anchorOffsetSeconds,
+      currentTimeSeconds: s.currentTimeSeconds,
+      renderedDurationSeconds: s.renderedDurationSeconds,
+      pendingSeekJobSeconds: s.pendingSeekJobSeconds,
+      durationSeconds: s.durationSeconds,
+      isActuallyPlaying: s.isActuallyPlaying,
+      playIntent: s.playIntent,
+      isWaitingForData: s.isWaitingForData,
+      isLoadingAudio: s.isLoadingAudio,
+      isAutoplayBlocked: s.isAutoplayBlocked,
+      isStreamPrimed: s.isStreamPrimed,
+      hasEnded: s.hasEnded,
+      playbackRate: s.playbackRate,
+      playerState: s.playerState,
+    })),
+  );
+
+  const model = useMemo(
+    () =>
+      derivePlaybackModel(
+        state.chunks,
+        state.chunks,
+        versionsOf(state.chunks),
+        state.anchorIndex,
+      ),
+    [state.anchorIndex, state.chunks],
+  );
+
+  const progress = useMemo(
+    () =>
+      deriveActiveChunkProgress(
+        model.contiguousReadyChunks,
+        state.currentTimeSeconds,
+      ),
+    [model.contiguousReadyChunks, state.currentTimeSeconds],
+  );
+
+  const signature = chunkStateSignature(
+    progress.activeChunkIndex,
+    progress.playedIndexes.size,
+  );
+
+  const slots = useMemo(
+    () => deriveTimelineSlots(state.chunks, model, progress, state.anchorIndex),
+    [model, progress, signature, state.anchorIndex, state.chunks],
+  );
+
+  const writtenChunks = useMemo(
+    () => state.chunks.filter((chunk) => chunk.status === "written").length,
+    [state.chunks],
+  );
+
+  return {
+    jobId: state.jobId,
+    title: state.title,
+    isTerminal: state.isTerminal,
+    chunks: state.chunks,
+    slots,
+    playheadSeconds:
+      state.pendingSeekJobSeconds ??
+      state.currentTimeSeconds + state.anchorOffsetSeconds,
+    renderedSeconds: state.anchorOffsetSeconds + state.renderedDurationSeconds,
+    streamRenderedSeconds: state.renderedDurationSeconds,
+    durationSeconds: state.durationSeconds,
+    isPlaying: state.isActuallyPlaying,
+    playIntent: state.playIntent,
+    isWaitingForData: state.isWaitingForData,
+    isLoadingAudio: state.isLoadingAudio,
+    isAutoplayBlocked: state.isAutoplayBlocked,
+    isStreamPrimed: state.isStreamPrimed,
+    hasEnded: state.hasEnded,
+    playbackRate: state.playbackRate,
+    playerState: state.playerState,
+    writtenChunks,
+  };
+}
+
+/** The chunks of the open chapter, for a surface that fetches their peaks. */
+export function useNowPlayingChunks(): Chunk[] {
+  return usePlayerStore((state) => state.chunks);
+}
+
+/** The init/manifest of the open chapter (unused slots stay referentially stable). */
+export function useNowPlayingManifest(): JobManifest | null {
+  return usePlayerStore((state) => state.manifest);
+}

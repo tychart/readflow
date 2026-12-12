@@ -3242,11 +3242,13 @@ test("browsing another chapter never interrupts the one that is playing", async 
   // The player is untouched: same chapter, still playing.
   expect(usePlayerStore.getState().job?.id).toBe(playingJobId);
   expect(usePlayerStore.getState().playIntent).toBe(true);
-  // This document has no playhead of its own, so its transport offers Play.
-  expect(screen.getByRole("button", { name: /^Play$/ })).toBeInTheDocument();
+  // The bar keeps controlling the chapter that is playing, and says so…
+  expect(screen.getByTestId("playbar-now-playing")).toHaveTextContent(
+    "First book",
+  );
 
-  // Asking for *this* chapter is explicit, and switches the audio to it.
-  await user.click(screen.getByRole("button", { name: /^Play$/ }));
+  // …while asking for *this* chapter is its own explicit action.
+  await user.click(screen.getByRole("button", { name: "Play this chapter" }));
   await waitFor(() => expect(usePlayerStore.getState().job?.id).toBe("job-2"));
   expect(usePlayerStore.getState().playIntent).toBe(true);
 });

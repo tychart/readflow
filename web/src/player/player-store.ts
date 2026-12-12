@@ -12,7 +12,7 @@
 import { create } from "zustand";
 
 import type { PlayerState } from "../lib/media-source";
-import type { JobManifest } from "../types/api";
+import type { Chunk, JobManifest } from "../types/api";
 
 export interface PlayerJob {
   id: string;
@@ -171,6 +171,7 @@ export function closePlayer(): void {
     ...IDLE_OUTPUTS,
     job: null,
     manifest: null,
+    chunks: [],
     anchorIndex: 0,
     anchorOffsetSeconds: 0,
     durationSeconds: 0,
@@ -189,6 +190,7 @@ export function resetPlayerStore(): void {
     ...IDLE_OUTPUTS,
     job: null,
     manifest: null,
+    chunks: [],
     anchorIndex: 0,
     anchorOffsetSeconds: 0,
     durationSeconds: 0,
@@ -206,6 +208,8 @@ export function getPlayerControls(): PlayerControls | null {
 interface PlayerStore extends PlayerOutputs {
   job: PlayerJob | null;
   manifest: JobManifest | null;
+  /** Active (one take per index) chunks of the open job, for the timeline. */
+  chunks: Chunk[];
   anchorIndex: number;
   /** Job-timeline seconds at the start of the anchor chunk. */
   anchorOffsetSeconds: number;
@@ -218,10 +222,16 @@ interface PlayerStore extends PlayerOutputs {
   openJob(job: PlayerJob): void;
   /** Total known duration of the job timeline, for the mini-player's bar. */
   durationSeconds: number;
-  setSource(source: {
+  /**
+   * The chapter's audio and its chunks. Written by the loader that opens the
+   * job and by the reader while it is the open document (the scheduler appends
+   * chunks, and a job completes, while you listen). The anchor is deliberately
+   * *not* part of it: `setAnchorIndex` is the only writer of the anchor and its
+   * offset, so they cannot drift apart.
+   */
+  setStream(stream: {
     manifest: JobManifest | null;
-    anchorIndex: number;
-    anchorOffsetSeconds: number;
+    chunks: Chunk[];
     durationSeconds: number;
   }): void;
   /**
@@ -244,6 +254,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   ...IDLE_OUTPUTS,
   job: null,
   manifest: null,
+  chunks: [],
   anchorIndex: 0,
   anchorOffsetSeconds: 0,
   durationSeconds: 0,
@@ -267,6 +278,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
         job,
         ...IDLE_OUTPUTS,
         manifest: null,
+        chunks: [],
         anchorIndex: 0,
         anchorOffsetSeconds: 0,
         durationSeconds: 0,
@@ -277,27 +289,16 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       };
     }),
 
-  setSource: ({
-    manifest,
-    anchorIndex,
-    anchorOffsetSeconds,
-    durationSeconds,
-  }) =>
+  setStream: ({ manifest, chunks, durationSeconds }) =>
     set((state) => {
       if (
         state.manifest === manifest &&
-        state.anchorIndex === anchorIndex &&
-        state.anchorOffsetSeconds === anchorOffsetSeconds &&
+        state.chunks === chunks &&
         state.durationSeconds === durationSeconds
       ) {
         return state;
       }
-      return {
-        manifest,
-        anchorIndex,
-        anchorOffsetSeconds,
-        durationSeconds,
-      };
+      return { manifest, chunks, durationSeconds };
     }),
 
   setAnchorIndex: (anchorIndex, anchorOffsetSeconds) =>

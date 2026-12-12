@@ -1,75 +1,37 @@
 import { Link } from "react-router-dom";
 
-import { api } from "../lib/api";
+import { formatClock } from "../lib/format";
+import { useNowPlaying } from "./now-playing";
 import {
-  playerPause,
-  playerRequestGesture,
-  playerSeekToSeconds,
-  usePlayerStore,
-} from "./player-store";
+  pausePlaybackIntent,
+  resumePlayback,
+  skipPlaybackBy,
+} from "./transport";
 
 const SKIP_STEP_SECONDS = 10;
 
 /**
- * Compact now-playing bar for every page that is not the reader.
+ * The now-playing bar for every route that is not the reader.
  *
- * The reader's own playbar covers `/jobs/:id`; elsewhere this is the only
- * control surface, which is what makes "browse the library while a book plays"
- * possible without losing the play/pause affordance.
+ * It describes **the chapter the player has open**, never "the page you are
+ * on": browsing the library (or another chapter's page) must show what is
+ * actually playing, labelled with its name. The reader's own playbar is the
+ * same surface with more controls; this is the compact one.
  */
 export function MiniPlayer() {
-  const job = usePlayerStore((state) => state.job);
-  const playIntent = usePlayerStore((state) => state.playIntent);
-  const isPlaying = usePlayerStore((state) => state.isActuallyPlaying);
-  const isLoading = usePlayerStore((state) => state.isLoadingAudio);
-  const isWaitingForData = usePlayerStore((state) => state.isWaitingForData);
-  const currentTimeSeconds = usePlayerStore(
-    (state) => state.currentTimeSeconds,
+  const now = useNowPlaying();
+
+  if (!now.jobId) return null;
+
+  const position = Math.min(
+    Math.max(0, now.playheadSeconds),
+    Math.max(now.durationSeconds, 1),
   );
-  const renderedDurationSeconds = usePlayerStore(
-    (state) => state.renderedDurationSeconds,
+  const percentage = Math.min(
+    100,
+    Math.max(0, (position / Math.max(now.durationSeconds, position, 1)) * 100),
   );
-  const anchorOffsetSeconds = usePlayerStore(
-    (state) => state.anchorOffsetSeconds,
-  );
-  const durationSeconds = usePlayerStore((state) => state.durationSeconds);
-  const setPlayIntent = usePlayerStore((state) => state.setPlayIntent);
-
-  if (!job) return null;
-
-  const position = currentTimeSeconds + anchorOffsetSeconds;
-  const scale = Math.max(durationSeconds, position, 1);
-  const percentage = Math.min(100, Math.max(0, (position / scale) * 100));
-  const label = playIntent || isPlaying ? "Pause" : "Play";
-
-  const handleToggle = async () => {
-    if (playIntent || isPlaying) {
-      setPlayIntent(false);
-      playerPause();
-      if (!job.isTerminal) {
-        void api.pauseJob(job.id).catch(() => undefined);
-      }
-      return;
-    }
-    setPlayIntent(true);
-    if (!job.isTerminal) {
-      try {
-        await api.activateJob(job.id);
-      } catch {
-        setPlayIntent(false);
-        return;
-      }
-    }
-    await playerRequestGesture();
-  };
-
-  const skip = (delta: number) => {
-    const target = Math.max(
-      0,
-      Math.min(renderedDurationSeconds, currentTimeSeconds + delta),
-    );
-    playerSeekToSeconds(target);
-  };
+  const isActive = now.playIntent || now.isPlaying;
 
   return (
     <aside
@@ -78,17 +40,20 @@ export function MiniPlayer() {
     >
       <div className="mx-auto flex w-full max-w-7xl items-center gap-2 sm:gap-3">
         <button
-          aria-label={label}
+          aria-label={isActive ? "Pause" : "Play"}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--amber)] text-[var(--canvas)] transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--amber)]"
-          onClick={() => void handleToggle()}
+          onClick={() => {
+            if (isActive) pausePlaybackIntent();
+            else resumePlayback();
+          }}
           type="button"
         >
-          {isLoading || isWaitingForData ? (
+          {now.isLoadingAudio || now.isWaitingForData ? (
             <span
               aria-hidden="true"
               className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--canvas)] border-t-transparent"
             />
-          ) : playIntent || isPlaying ? (
+          ) : isActive ? (
             <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16">
               <rect fill="currentColor" height="12" width="4" x="3" y="2" />
               <rect fill="currentColor" height="12" width="4" x="9" y="2" />
@@ -103,7 +68,7 @@ export function MiniPlayer() {
         <button
           aria-label="Back 10 seconds"
           className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)] sm:flex"
-          onClick={() => skip(-SKIP_STEP_SECONDS)}
+          onClick={() => skipPlaybackBy(-SKIP_STEP_SECONDS)}
           type="button"
         >
           −10
@@ -111,10 +76,26 @@ export function MiniPlayer() {
 
         <Link
           className="min-w-0 flex-1 rounded-lg px-1 py-1 transition hover:bg-[var(--hover-bg)]"
-          to={`/jobs/${job.id}`}
+          data-testid="mini-player"
+          to={`/jobs/${now.jobId}`}
         >
-          <div className="truncate text-sm font-medium text-[var(--ink-primary)]">
-            {job.title ?? "Untitled job"}
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[10px] font-semibold tracking-wider text-[var(--ink-secondary)] uppercase">
+              Now playing
+            </span>
+            <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
+              {formatClock(position)}
+              {now.durationSeconds > 0
+                ? ` / ${formatClock(now.durationSeconds)}`
+                : null}
+            </span>
+          </div>
+          <div
+            className="truncate text-sm font-medium text-[var(--ink-primary)]"
+            data-testid="mini-player-title"
+            title={now.title ?? undefined}
+          >
+            {now.title ?? "Untitled job"}
           </div>
           <div
             aria-hidden="true"
@@ -130,7 +111,7 @@ export function MiniPlayer() {
         <button
           aria-label="Forward 10 seconds"
           className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)] sm:flex"
-          onClick={() => skip(SKIP_STEP_SECONDS)}
+          onClick={() => skipPlaybackBy(SKIP_STEP_SECONDS)}
           type="button"
         >
           +10

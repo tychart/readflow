@@ -393,6 +393,23 @@ export function useMediaSourcePlayer({
   const initSegmentUrl = manifest?.init_segment_url ?? null;
 
   /**
+   * A new stream is a new playback session for the job, so it cannot be
+   * "ended". This runs in a **layout** effect on purpose: a chapter switch must
+   * never pair the incoming job with the outgoing chapter's end state, and the
+   * provider mirrors these outputs in its own layout effect, which runs after
+   * this one. Without it, a stale `hasEnded` advanced a second time whenever the
+   * two chapters happened to be about the same length (the reported “it skips
+   * two chapters”).
+   */
+  const streamSessionRef = useRef(streamKey);
+  useLayoutEffect(() => {
+    if (streamSessionRef.current === streamKey) return;
+    streamSessionRef.current = streamKey;
+    wasPlayingRef.current = false;
+    setHasEnded(false);
+  }, [streamKey]);
+
+  /**
    * Audio the listener asked for that the client does not have yet: a pending
    * seek whose stream is still being rebuilt/primed, or a stream that has not
    * opened while playback is wanted.

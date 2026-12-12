@@ -89,12 +89,9 @@ function openTerminalJob(nextJobId: string | null = "job-2") {
     nextJobId,
     previousJobId: null,
   });
-  usePlayerStore.getState().setSource({
-    manifest: null,
-    anchorIndex: 0,
-    anchorOffsetSeconds: 0,
-    durationSeconds: 30,
-  });
+  usePlayerStore
+    .getState()
+    .setStream({ manifest: null, chunks: [], durationSeconds: 30 });
 }
 
 const navigate = vi.fn();
@@ -116,7 +113,7 @@ afterEach(() => {
   loadJobIntoPlayer.mockResolvedValue(true);
 });
 
-it("hands the next folder job to the player when playback reaches the end", async () => {
+it("starts the next chapter at its beginning, not at its saved position", async () => {
   openTerminalJob();
   const { rerender } = render(
     <PlayerProvider>
@@ -135,7 +132,10 @@ it("hands the next folder job to the player when playback reaches the end", asyn
   });
 
   expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
-  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", {
+    autoplay: true,
+    positionSeconds: 0,
+  });
   // The listener is not looking at the chapter that ended, so the route stays
   // where it is and only the audio moves on.
   await act(async () => {});
@@ -161,13 +161,16 @@ it("follows the audio with the route only when the reader showed that chapter", 
   });
 
   await act(async () => {});
-  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", {
+    autoplay: true,
+    positionSeconds: 0,
+  });
   expect(navigate).toHaveBeenCalledTimes(1);
   // No `?play=1`: the loader already started the audio.
   expect(navigate).toHaveBeenCalledWith("/jobs/job-2");
 });
 
-it("advances from a terminal playhead when mobile omits end signals", () => {
+it("advances on the hook's end signal only, not on a playhead at the end", () => {
   openTerminalJob();
   usePlayerStore.getState().setPlayIntent(true);
   const { rerender } = render(
@@ -176,6 +179,10 @@ it("advances from a terminal playhead when mobile omits end signals", () => {
     </PlayerProvider>,
   );
 
+  // The player is stopped at the end of a fully buffered terminal chapter, but
+  // the hook has not declared the end. Its reconcile (kept alive by the
+  // playback heartbeat) is the one place that decides this; a second
+  // "playhead is at the end" rule here is what made transitions unpredictable.
   media.player = makePlayer({ hasEnded: false, isActuallyPlaying: false });
   act(() => {
     rerender(
@@ -185,7 +192,65 @@ it("advances from a terminal playhead when mobile omits end signals", () => {
     );
   });
 
-  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
+  expect(loadJobIntoPlayer).not.toHaveBeenCalled();
+});
+
+it("a carried-over end never advances the chapter that just opened", async () => {
+  // Chapter one ends and the next chapter is adopted. The hook's own end flag
+  // is cleared on a stream swap, but this guards the other half of the race:
+  // even if the mirrored value survives one commit, an end that was raised for
+  // *another* chapter must not advance the new one. That is what made the app
+  // skip two chapters whenever both happened to be about the same length.
+  openTerminalJob("job-2");
+  const { rerender } = render(
+    <PlayerProvider>
+      <p>reader</p>
+    </PlayerProvider>,
+  );
+
+  media.player = makePlayer({ hasEnded: true });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+
+  // The loader opens chapter two; the mirrored outputs still describe chapter
+  // one's end, and chapter two is coincidentally the same length.
+  act(() => {
+    const store = usePlayerStore.getState();
+    store.openJob({
+      id: "job-2",
+      title: "Second book",
+      isTerminal: true,
+      audioEpoch: 0,
+      folderId: "books",
+      nextJobId: "job-3",
+      previousJobId: "job-1",
+    });
+    store.setStream({ manifest: null, chunks: [], durationSeconds: 30 });
+    store.syncOutputs({
+      currentTimeSeconds: 30,
+      hasEnded: true,
+      renderedDurationSeconds: 30,
+    });
+  });
+  act(() => {
+    rerender(
+      <PlayerProvider>
+        <p>reader</p>
+      </PlayerProvider>,
+    );
+  });
+
+  expect(loadJobIntoPlayer).toHaveBeenCalledTimes(1);
+  expect(loadJobIntoPlayer).not.toHaveBeenCalledWith(
+    "job-3",
+    expect.anything(),
+  );
 });
 
 it("does not advance when continuous play is off", () => {
@@ -262,7 +327,10 @@ it("rechecks a finished job when folder metadata arrives after the end", () => {
     });
   });
 
-  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", { autoplay: true });
+  expect(loadJobIntoPlayer).toHaveBeenCalledWith("job-2", {
+    autoplay: true,
+    positionSeconds: 0,
+  });
 });
 
 it("does not advance when a gap stopped the stream before the job's end", () => {

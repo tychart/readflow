@@ -1520,6 +1520,85 @@ test("reconciles the end of the stream while the page is hidden (no animation fr
   vi.restoreAllMocks();
 });
 
+test("a new stream starts not-ended (the previous chapter's end does not survive)", async () => {
+  const bufferedEnd = 4;
+  let simulatedCurrentTime = 4;
+  const animationFrameCallbacks: FrameRequestCallback[] = [];
+
+  installBufferedAudioState(() => bufferedEnd);
+  installRecordingMediaSource([], () => bufferedEnd);
+  HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+  HTMLMediaElement.prototype.pause = vi.fn();
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(
+    (callback: FrameRequestCallback) => {
+      animationFrameCallbacks.push(callback);
+      return animationFrameCallbacks.length;
+    },
+  );
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => new Uint8Array([1]).buffer,
+  })) as unknown as typeof fetch;
+
+  function Harness({ anchorIndex }: { anchorIndex: number }) {
+    const { audioRef, hasEnded, playerState } = useMediaSourcePlayer({
+      jobId: "job-1",
+      manifest: buildManifest([0, 1]),
+      playbackAnchorIndex: anchorIndex,
+      playIntent: true,
+      isTerminal: true,
+    });
+
+    useEffect(() => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      Object.defineProperty(audio, "currentTime", {
+        configurable: true,
+        get: () => simulatedCurrentTime,
+        set: (value: number) => {
+          simulatedCurrentTime = value;
+        },
+      });
+      Object.defineProperty(audio, "paused", {
+        configurable: true,
+        get: () => false,
+      });
+    }, [audioRef]);
+
+    return (
+      <div data-ended={hasEnded ? "yes" : "no"} data-state={playerState}>
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  const { container, rerender } = render(<Harness anchorIndex={0} />);
+  const audio = container.querySelector("audio");
+
+  act(() => {
+    audio?.dispatchEvent(new Event("play"));
+    audio?.dispatchEvent(new Event("timeupdate"));
+  });
+  await waitFor(() =>
+    expect(container.firstChild).toHaveAttribute("data-state", "ended"),
+  );
+  expect(container.firstChild).toHaveAttribute("data-ended", "yes");
+
+  // A chapter switch (or any stream rebuild) is a new playback session: the
+  // finished state must not be attributed to the new stream, or the next
+  // chapter auto-advances the moment it loads.
+  simulatedCurrentTime = 0;
+  rerender(<Harness anchorIndex={1} />);
+
+  await waitFor(() =>
+    expect(container.firstChild).toHaveAttribute("data-ended", "no"),
+  );
+
+  vi.restoreAllMocks();
+});
+
 test("recognizes a mobile MSE pause at the terminal end without ended", async () => {
   let bufferedEnd = 0;
   let simulatedCurrentTime = 0;

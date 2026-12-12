@@ -26,6 +26,8 @@ export interface ReaderDockProps {
   onPause: () => void;
   onSkip: (deltaSeconds: number) => void;
   onSeek: (chunkIndex: number, seconds: number) => void;
+  /** The playing chapter, so the dock says what it is controlling. */
+  title?: string | null;
 }
 
 /**
@@ -55,6 +57,7 @@ export function ReaderDock({
   onPause,
   onSkip,
   onSeek,
+  title,
 }: ReaderDockProps) {
   return (
     <div
@@ -66,6 +69,15 @@ export function ReaderDock({
       }}
     >
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
+        {title ? (
+          <div
+            className="truncate text-center text-[10px] font-medium text-[var(--ink-secondary)]"
+            data-testid="dock-now-playing"
+            title={title}
+          >
+            Now playing · {title}
+          </div>
+        ) : null}
         <div className="flex justify-center">
           <TransportControls
             gap="12px"

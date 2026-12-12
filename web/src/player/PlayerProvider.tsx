@@ -24,6 +24,7 @@ import {
   registerPlayerControls,
   usePlayerStore,
 } from "./player-store";
+import { pausePlaybackIntent, resumePlayback } from "./transport";
 
 const PLAYBACK_SYNC_INTERVAL_MS = 3_000;
 /** How close to the end of the buffered stream counts as "finished". */
@@ -250,63 +251,69 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, [syncPlayback]);
 
-  // Auto-advance is a property of the end of a job, not of the reader page:
-  // the provider already owns end detection, and navigating updates the reader
-  // route while this provider (and the audio element) stays mounted.
+  // Auto-advance is a property of the end of a job, not of the reader page.
   //
-  // `hasEnded` is the preferred signal every way of finishing converges on:
-  // the browser's `ended` event, and the hook's MSE reconciliation. The direct
-  // terminal-at-end fallback covers mobile engines that pause the element but
-  // expose neither signal reliably; playIntent makes it distinct from a
-  // deliberate paused seek.
-  const autoAdvancedForRef = useRef<string | null>(null);
-  const terminalPlaybackAtEnd =
-    !!job?.isTerminal &&
-    playIntent &&
-    !isActuallyPlaying &&
-    renderedDurationSeconds > GAP_BUFFERING_EPSILON_SECONDS &&
-    currentTimeSeconds > GAP_BUFFERING_EPSILON_SECONDS &&
-    currentTimeSeconds >=
-      renderedDurationSeconds - GAP_BUFFERING_EPSILON_SECONDS;
+  // **`hasEnded` is the only end signal.** The hook sets it from the browser's
+  // `ended` event and from its own MSE reconciliation (which the playback
+  // heartbeat keeps running while the screen is off), and it is scoped to one
+  // stream: a chapter switch clears it in a layout effect *before* the outputs
+  // are mirrored here. Do not add a second "the playhead is at the end"
+  // fallback — three overlapping triggers is what made chapter transitions
+  // unpredictable, and the hook's reconcile already covers the mobile case
+  // where no `ended` event ever arrives.
+  //
+  // The advance itself is tracked per (job, end occurrence): a `hasEnded` that
+  // survived a job switch can never advance the incoming chapter.
+  const advanceRef = useRef<{
+    jobId: string | null;
+    advancedFor: string | null;
+  }>({ jobId: null, advancedFor: null });
   useEffect(() => {
-    // A new end transition is a new chance to advance (a replay, then end again).
-    if (!hasEnded && !terminalPlaybackAtEnd) {
-      autoAdvancedForRef.current = null;
+    const state = usePlayerStore.getState();
+    const jobId = state.job?.id ?? null;
+    const track = advanceRef.current;
+    if (track.jobId !== jobId) {
+      // First render of a chapter: whatever end state is still around belongs
+      // to the chapter we just left.
+      track.jobId = jobId;
+      track.advancedFor = null;
       return;
     }
-    // Read the mirrored values, not render closures: the store is updated in
-    // the layout effect of this same commit.
-    const state = usePlayerStore.getState();
+    if (!hasEnded) {
+      // A replay (or a new chapter) is a new chance to advance.
+      track.advancedFor = null;
+      return;
+    }
+    if (track.advancedFor === jobId) return;
     const nextJobId = resolveAutoAdvance({
       job: state.job,
-      hasEnded: hasEnded || terminalPlaybackAtEnd,
+      hasEnded,
       streamEndSeconds:
         state.anchorOffsetSeconds + state.renderedDurationSeconds,
       durationSeconds: state.durationSeconds,
       continuousPlay: getReaderSettings().continuousPlay,
     });
-    if (!nextJobId || autoAdvancedForRef.current === state.job?.id) return;
-    autoAdvancedForRef.current = state.job?.id ?? null;
+    if (!nextJobId) return;
+    track.advancedFor = jobId;
     // Swap the stream without touching the route. Mounting the next chapter's
     // document in the background would fetch and render a whole book on a
     // locked phone, and a listener browsing elsewhere must not be moved. The
     // route only follows when it was showing the chapter that just finished.
-    const followsTheAudio = getViewedJobId() === state.job?.id;
-    void loadJobIntoPlayer(nextJobId, { autoplay: true }).then((loaded) => {
+    const followsTheAudio = getViewedJobId() === jobId;
+    void loadJobIntoPlayer(nextJobId, {
+      autoplay: true,
+      // Sequential listening continues at the start of the next chapter. The
+      // saved position is for opening a chapter deliberately: resuming it here
+      // made the transition depend on that chapter's read state, which read as
+      // "sometimes it starts over, sometimes it lands in the middle".
+      positionSeconds: 0,
+    }).then((loaded) => {
       if (loaded && followsTheAudio) playerNavigate(`/jobs/${nextJobId}`);
     });
-  }, [
-    currentTimeSeconds,
-    durationSeconds,
-    hasEnded,
-    isActuallyPlaying,
-    job?.id,
-    job?.isTerminal,
-    job?.nextJobId,
-    playIntent,
-    renderedDurationSeconds,
-    terminalPlaybackAtEnd,
-  ]);
+    // `nextJobId`/`isTerminal`/`durationSeconds` are in the deps because folder
+    // metadata can arrive *after* the end (a mobile tab can miss the library
+    // update), and the decision must be retried then, not on the next play.
+  }, [durationSeconds, hasEnded, job?.id, job?.isTerminal, job?.nextJobId]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -397,45 +404,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // This is the driving-use-case transport: it has to work with the screen off
   // and the phone in a pocket, so it goes through the same intent the on-screen
   // controls use rather than touching the media element directly.
-  const resumeFromMediaSession = useCallback(() => {
-    const state = usePlayerStore.getState();
-    if (!state.job) return;
-    state.setPlayIntent(true);
-    if (!state.job.isTerminal) {
-      void api.activateJob(state.job.id).catch(() => undefined);
-    }
-    void requestUserGesturePlay();
-  }, [requestUserGesturePlay]);
-
-  const pauseFromMediaSession = useCallback(() => {
-    const state = usePlayerStore.getState();
-    state.setPlayIntent(false);
-    pausePlayback();
-    const current = state.job;
-    if (current && !current.isTerminal) {
-      void api.pauseJob(current.id).catch(() => undefined);
-    }
-  }, [pausePlayback]);
-
-  // An explicit next/previous skips the continuous-play setting on purpose:
-  // the listener asked for that chapter right now.
+  // The lock screen / headset buttons drive the same transport as every other
+  // surface (`player/transport.ts`), so they cannot diverge from the playbar.
   const openNeighbourJob = useCallback((direction: -1 | 1) => {
     const current = usePlayerStore.getState().job;
     const targetId =
       direction > 0 ? current?.nextJobId : current?.previousJobId;
     if (!targetId) return;
-    playerNavigate(`/jobs/${targetId}?play=1`);
+    // Same handoff as auto-advance: swap the stream, and take the route along
+    // only if it was showing the chapter being left.
+    const follows = getViewedJobId() === current?.id;
+    void loadJobIntoPlayer(targetId, { autoplay: true }).then((loaded) => {
+      if (loaded && follows) playerNavigate(`/jobs/${targetId}`);
+    });
   }, []);
 
   useEffect(() => {
     registerNowPlayingCommands({
-      play: resumeFromMediaSession,
-      pause: pauseFromMediaSession,
+      play: resumePlayback,
+      pause: pausePlaybackIntent,
       next: () => openNeighbourJob(1),
       previous: () => openNeighbourJob(-1),
     });
     return () => registerNowPlayingCommands(null);
-  }, [openNeighbourJob, pauseFromMediaSession, resumeFromMediaSession]);
+  }, [openNeighbourJob]);
 
   // Publish the chapter and the playhead. The OS extrapolates the clock itself,
   // so a second of staleness is invisible; metadata is only rewritten when the

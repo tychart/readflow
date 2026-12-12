@@ -117,7 +117,8 @@ export async function loadJobIntoPlayer(
     anchorIndex,
   );
 
-  usePlayerStore.getState().openJob({
+  const next = usePlayerStore.getState();
+  next.openJob({
     id: detail.id,
     title: detail.title,
     isTerminal,
@@ -126,14 +127,15 @@ export async function loadJobIntoPlayer(
     nextJobId: detail.next_job_id ?? null,
     previousJobId: detail.previous_job_id ?? null,
   });
-  usePlayerStore.getState().setSource({
+  next.setStream({
     manifest: buildStreamManifest(manifest, contiguousReadyChunks),
-    anchorIndex,
-    anchorOffsetSeconds,
+    chunks: activeChunks,
     durationSeconds: knownDurationSeconds,
   });
-  usePlayerStore.getState().requestSeek(startSeconds > 1 ? startSeconds : null);
-  usePlayerStore.getState().setPlayIntent(autoplay);
+  // Written together: the player maps a pending seek through the offset.
+  next.setAnchorIndex(anchorIndex, anchorOffsetSeconds);
+  next.requestSeek(startSeconds > 1 ? startSeconds : null);
+  next.setPlayIntent(autoplay);
 
   if (!isTerminal && autoplay) {
     // Keeps the scheduler's "someone is listening" signal honest when the

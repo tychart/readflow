@@ -1055,8 +1055,14 @@ stream and stopped the book that was playing.
   (`loadJobIntoPlayer(jobId, { autoplay, positionSeconds?, preloaded? })`) is the
   **only** thing that opens one: it fetches (or accepts) the job + manifest,
   derives the anchor/stream/duration with the pure helpers, and writes
-  `openJob` → `setSource` → `requestSeek` → `setPlayIntent` in one synchronous
-  block. Callers: the reader's "Play chapter", the `?play=1` deep link, the
+  `openJob` → `setStream` → `setAnchorIndex` → `requestSeek` → `setPlayIntent` in
+  one block.
+- **`setStream` writes the manifest, the chunks and the duration; it never
+  patches the anchor.** `setAnchorIndex(index, offsetSeconds)` is the single
+  writer of the anchor *and* its offset, because the player maps a pending seek
+  through `jobSeconds - anchorOffsetSeconds` and the clocks add the offset back.
+  Splitting them is what made a seek land in the wrong place and the playbar
+  count the offset twice. Callers: the reader's "Play chapter", the `?play=1` deep link, the
   library's play actions, and auto-advance.
 - **The reader adopts a chapter only when the player is idle.** Opening a
   chapter with nothing loaded (fresh page, deep link, library row) hands it to
@@ -1077,6 +1083,26 @@ stream and stopped the book that was playing.
     Play loads and starts it; a seek/jump loads it *paused* (only Play starts
     audio). Both are explicit actions on this document, so switching is
     intended — nothing implicit ever touches the playing chapter.
+- **The transport belongs to the player, not the page.** `player/transport.ts`
+  owns `resumePlayback`, `pausePlaybackIntent`, `seekToJobSeconds` and
+  `skipPlaybackBy`; the playbar, the phone dock, the mini-player, the keyboard
+  and the lock screen all call them, so no surface can disagree about which
+  chapter a position belongs to. `seekToJobSeconds` is the only seek
+  implementation (anchor + offset together, reopening when the target is not
+  loaded), and `skipPlaybackBy` keeps the "a negative stream target is an
+  earlier chunk" rule.
+- **Both player surfaces show the chapter that is playing**: the mini-player
+  (non-reader routes) is labelled "Now playing" with the chapter's name and
+  clock, and the reader's playbar shows a "Now playing: <title>" chip plus the
+  playing chapter's timeline whenever the page is showing a different document.
+  `now-playing.ts` (`useNowPlaying()`) is the one view model behind them.
+- The document's own play action is the **"Play this chapter"** button in the
+  reader header, shown only while the player has another chapter open. Chunk
+  jumps in the text load this document *paused* at that chunk.
+- In that mode the bar hides the document-only chrome (stepper, up-next,
+  download, render-to-end), because those describe the *page* while the bar is
+  labelled with the *playing* chapter. Those actions are reachable by opening
+  the chapter; moving them into the reader header is the natural follow-up.
 - **Two writer effects stay**, both gated on `isPlaybackJob`:
   `openJob` for metadata (a job becomes terminal while it is loaded, and the
   player's end/auto-advance rules read `isTerminal`/`nextJobId`) and `setSource`
@@ -1103,6 +1129,42 @@ re-load, epoch guard, no activation for a paused load),
 only when the reader showed the ending chapter), and
 `ReaderPage.test.tsx` → “browsing another chapter never interrupts the one that
 is playing”.
+
+### Chapter transitions (one end signal, one advance)
+
+Advancing to the next chapter was unpredictable — sometimes the start, sometimes
+a saved position, sometimes **two** chapters. All three causes are worth keeping
+in mind, because each one is easy to reintroduce:
+
+1. **There was more than one "the chapter ended" signal.** `hasEnded` from the
+   hook, a `terminalPlaybackAtEnd` heuristic in the provider (playhead at the end
+   + terminal + intent), and the browser's `ended` event each tried to decide.
+   They disagreed around seeks, restores and pauses. Now **`hasEnded` is the only
+   signal**: the hook sets it from the `ended` event and from its MSE reconcile
+   (which the 500ms playback heartbeat keeps running with the screen off), and
+   the provider only reads it. Do not add a second at-the-end rule.
+2. **The end flag outlived its chapter.** The provider mirrors the hook's outputs
+   in a layout effect, so for one commit an incoming job could be paired with the
+   outgoing chapter's `hasEnded`. The hook now clears it in a **layout** effect on
+   every stream-key change (that effect is declared after `streamKey` and runs
+   before the provider's mirror), and the provider additionally tracks the end
+   per `(job id, occurrence)`, so a carried-over end can never advance the new
+   chapter. That race is why two chapters were skipped whenever both were about
+   the same length.
+3. **The next chapter resumed instead of starting.** `loadJobIntoPlayer` defaults
+   to the saved position, which is right for "open this chapter" and wrong for
+   sequential listening. Auto-advance passes `positionSeconds: 0` explicitly, so
+   a transition is deterministic regardless of that chapter's read state.
+
+`resolveAutoAdvance` still owns the rest of the decision (terminal job, the
+*real* end rather than the end of the contiguous run before a gap, a server
+`next_job_id`, continuous play), and the route follows only when it was showing
+the chapter that ended.
+
+Tests: `PlayerProvider.auto-advance.test.tsx` (one load per end, `positionSeconds:
+0`, the carried-over-end guard), `media-source.test.tsx` (“a new stream starts
+not-ended”), `transport.test.ts` (seek/skip through the anchor) and
+`player/load.test.ts` (resume vs. finished vs. explicit position).
 
 ### The audio element lives in a shadow root (media-speed extensions)
 

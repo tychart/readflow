@@ -25,6 +25,13 @@ export interface PlaybarProps {
   /** Current playhead position in seconds (stream-normalized for the playhead visual). */
   /** Total rendered duration in the stream, or 0 if none. */
   renderedDurationSeconds: number;
+  /**
+   * Set when this bar is showing a chapter other than the page's document. The
+   * bar always controls the *playing* chapter, so it has to say which one that
+   * is; the page heading names the document instead.
+   */
+  nowPlayingTitle?: string | null;
+  onOpenNowPlaying?: () => void;
   /** Position to display on the clock (original timeline coords, not normalized). */
   displayTimeSeconds: number;
   /** Total duration to display on the clock (original timeline). */
@@ -125,6 +132,8 @@ export function Playbar({
   slots,
   waveforms,
   renderedDurationSeconds,
+  nowPlayingTitle,
+  onOpenNowPlaying,
   displayTimeSeconds,
   displayDurationSeconds,
   displayRenderedDurationSeconds,
@@ -250,6 +259,26 @@ export function Playbar({
         data-testid="playbar-top-row"
         style={{ padding: containerPad }}
       >
+        {nowPlayingTitle ? (
+          <button
+            className="flex min-w-0 shrink items-center gap-1.5 rounded-lg bg-[var(--hover-bg)] px-2 py-1 text-left transition hover:bg-[var(--hover-bg)]/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--amber)]"
+            data-testid="playbar-now-playing"
+            onClick={onOpenNowPlaying}
+            title={`Now playing: ${nowPlayingTitle}`}
+            type="button"
+          >
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-[10px] text-[var(--amber)]"
+            >
+              ▶
+            </span>
+            <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
+              {nowPlayingTitle}
+            </span>
+          </button>
+        ) : null}
+
         {jobStepperSlot ? (
           <div className="shrink-0">{jobStepperSlot}</div>
         ) : null}

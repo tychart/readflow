@@ -18,12 +18,8 @@ describe("player store", () => {
   it("keeps the stream and playhead when the same job is reopened", () => {
     const store = usePlayerStore.getState();
     store.openJob(job("a"));
-    store.setSource({
-      manifest: null,
-      anchorIndex: 3,
-      anchorOffsetSeconds: 12,
-      durationSeconds: 40,
-    });
+    store.setStream({ manifest: null, chunks: [], durationSeconds: 40 });
+    store.setAnchorIndex(3, 12);
     store.setPlayIntent(true);
 
     store.openJob({ ...job("a"), title: "Renamed", isTerminal: true });
@@ -40,12 +36,8 @@ describe("player store", () => {
   it("switching jobs starts paused with a fresh stream", () => {
     const store = usePlayerStore.getState();
     store.openJob(job("a"));
-    store.setSource({
-      manifest: null,
-      anchorIndex: 3,
-      anchorOffsetSeconds: 12,
-      durationSeconds: 40,
-    });
+    store.setStream({ manifest: null, chunks: [], durationSeconds: 40 });
+    store.setAnchorIndex(3, 12);
     store.setPlayIntent(true);
 
     store.openJob(job("b"));
@@ -65,19 +57,22 @@ describe("player store", () => {
     expect(usePlayerStore.getState().playIntent).toBe(true);
   });
 
-  it("does not notify when the source is unchanged", () => {
+  it("does not notify when the stream is unchanged", () => {
     const store = usePlayerStore.getState();
     store.openJob(job("a"));
-    const source = {
-      manifest: null,
-      anchorIndex: 0,
-      anchorOffsetSeconds: 0,
-      durationSeconds: 10,
-    };
-    store.setSource(source);
+    const stream = { manifest: null, chunks: [], durationSeconds: 10 };
+    store.setStream(stream);
     const before = usePlayerStore.getState();
-    store.setSource({ ...source });
+    store.setStream({ ...stream });
     expect(usePlayerStore.getState()).toBe(before);
+  });
+
+  it("moves the anchor and its offset together", () => {
+    const store = usePlayerStore.getState();
+    store.openJob(job("a"));
+    store.setAnchorIndex(4, 48);
+    expect(usePlayerStore.getState().anchorIndex).toBe(4);
+    expect(usePlayerStore.getState().anchorOffsetSeconds).toBe(48);
   });
 
   it("clears a pending seek exactly once", () => {

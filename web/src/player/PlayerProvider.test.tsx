@@ -21,12 +21,9 @@ function OpenJob() {
       nextJobId: null,
       previousJobId: null,
     });
-    usePlayerStore.getState().setSource({
-      manifest: null,
-      anchorIndex: 0,
-      anchorOffsetSeconds: 0,
-      durationSeconds: 60,
-    });
+    usePlayerStore
+      .getState()
+      .setStream({ manifest: null, chunks: [], durationSeconds: 60 });
   }, []);
   return <p>reader page</p>;
 }
