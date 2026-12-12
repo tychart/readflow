@@ -1410,7 +1410,7 @@ test.describe("reader settings sheet gestures", () => {
     await page.evaluate(
       ({ type, clientY }) => {
         const panel = document.querySelector<HTMLElement>(
-          '[role="dialog"][aria-label="Reader settings"]',
+          '[data-testid="reader-settings"]',
         );
         if (!panel) throw new Error("settings sheet is not open");
         const makeTouch = (y: number) =>

@@ -1381,13 +1381,13 @@ export function ReaderPage() {
               playbackRate={playbackRate}
               settingsSlot={
                 <ReaderSettingsMenu
-                  isOverlay={!isLargeScreen}
                   onChange={handleSettingsChange}
                   onPlaybackRateChange={handlePlaybackRateChange}
                   onReset={resetReaderSettings}
                   playbackRate={playbackRate}
                   settings={settings}
                   showConveyorControls
+                  variant={isPhoneViewport ? "sheet" : "dialog"}
                 />
               }
               slots={now.slots}

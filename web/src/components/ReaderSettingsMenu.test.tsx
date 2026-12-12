@@ -14,7 +14,7 @@ import {
 } from "../state/reader-settings";
 import { ReaderSettingsMenu } from "./ReaderSettingsMenu";
 
-/* jsdom has no PointerEvent; the popover dismisses on a pointer press. */
+/* jsdom has no PointerEvent; the backdrop dismisses on a pointer press. */
 class TestPointerEvent extends MouseEvent {
   readonly pointerId: number;
 
@@ -29,7 +29,10 @@ Object.defineProperty(window, "PointerEvent", {
   value: TestPointerEvent,
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  document.body.style.overflow = "";
+});
 
 type MenuProps = Parameters<typeof ReaderSettingsMenu>[0];
 
@@ -44,7 +47,7 @@ function buildProps({
     onReset: vi.fn(),
     playbackRate: 1,
     onPlaybackRateChange: vi.fn(),
-    isOverlay: false,
+    variant: "dialog",
     showConveyorControls: false,
     ...overrides,
     settings: { ...DEFAULT_READER_SETTINGS, ...settings },
@@ -108,6 +111,34 @@ describe("ReaderSettingsMenu", () => {
     fireEvent.click(gear);
     expect(gear).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  test("opens the full dialog rather than a skinny anchored popover", () => {
+    openMenu(buildProps());
+
+    const dialog = screen.getByRole("dialog", { name: "Reader settings" });
+    // Centered modal on a blurred, dismissable backdrop.
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog.getAttribute("data-enter")).toBe("dialog");
+    expect(dialog.className).toContain("max-w-2xl");
+    const backdrop = screen.getByTestId("reader-settings-backdrop");
+    expect(backdrop.className).toContain("backdrop-blur-md");
+  });
+
+  test("groups its controls into titled sections", () => {
+    openMenu(buildProps({ showConveyorControls: true }));
+
+    for (const heading of [
+      "Playback",
+      "Reading",
+      "Transport",
+      "Keyboard",
+      "Library",
+    ]) {
+      expect(
+        screen.getByRole("heading", { name: heading }),
+      ).toBeInTheDocument();
+    }
   });
 
   test("lists the playback keyboard shortcuts", () => {
@@ -183,27 +214,16 @@ describe("ReaderSettingsMenu", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  test("dismisses an anchored popover on an outside press", () => {
+  test("dismisses the centered dialog on a backdrop press", () => {
     openMenu(buildProps());
-    fireEvent.pointerDown(document.body);
+    fireEvent.pointerDown(screen.getByTestId("reader-settings-backdrop"));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  test("keeps the popover open for a press inside it", () => {
+  test("keeps the dialog open for a press inside it", () => {
     openMenu(buildProps());
     fireEvent.pointerDown(screen.getByRole("dialog"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-  });
-
-  test("renders the overlay variant as a sheet with a dismissable backdrop", () => {
-    const props = buildProps({ isOverlay: true });
-    openMenu(props);
-
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.className).toContain("bottom-0");
-
-    fireEvent.click(screen.getByTestId("reader-settings-backdrop"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   test("resets settings on request", () => {
@@ -212,6 +232,11 @@ describe("ReaderSettingsMenu", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Reset to defaults" }));
     expect(props.onReset).toHaveBeenCalledTimes(1);
+  });
+
+  test("shows the build id in the dialog footer", () => {
+    openMenu(buildProps());
+    expect(screen.getByTestId("settings-build-id")).toBeInTheDocument();
   });
 
   test("edits playback speed in the panel, including the one-tap presets", () => {
@@ -247,34 +272,41 @@ describe("ReaderSettingsMenu", () => {
 
 describe("ReaderSettingsMenu phone sheet", () => {
   function openSheet() {
-    openMenu(buildProps({ isOverlay: true }));
+    openMenu(buildProps({ variant: "sheet" }));
     return screen.getByRole("dialog", { name: "Reader settings" });
   }
 
-  test("locks the page behind the sheet and restores it on close", () => {
+  test("locks the page in both layouts and restores it on close", () => {
     openSheet();
     expect(document.body.style.overflow).toBe("hidden");
 
     fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     expect(document.body.style.overflow).toBe("");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    cleanup();
+    openMenu(buildProps({ variant: "dialog" }));
+    expect(document.body.style.overflow).toBe("hidden");
   });
 
-  test("the desktop popover leaves the page scrollable", () => {
-    openMenu(buildProps({ isOverlay: false }));
-    expect(document.body.style.overflow).toBe("");
-  });
-
-  test("portals the sheet out of the playbar's stacking context", () => {
-    const panel = openSheet();
+  test("portals both layouts out of the playbar's stacking context", () => {
+    openSheet();
 
     // Inline, the sheet inherited the sticky playbar's `z-30` context, so the
     // phone dock (z-40) painted over it and cut off its bottom controls.
-    expect(panel.parentElement).toBe(document.body);
-    // The popover is anchored to its trigger, so it must stay put.
+    expect(screen.getByTestId("reader-settings").parentElement).toBe(
+      document.body,
+    );
+
     cleanup();
-    openMenu(buildProps({ isOverlay: false }));
-    expect(screen.getByRole("dialog").parentElement).not.toBe(document.body);
+    openMenu(buildProps({ variant: "dialog" }));
+    // The centered dialog is portalled too, just inside a fixed container.
+    expect(screen.getByTestId("reader-settings").closest("body")).toBe(
+      document.body,
+    );
+    expect(
+      screen.getByTestId("reader-settings").parentElement?.parentElement,
+    ).toBe(document.body);
   });
 
   test("reserves the phone safe area and a dynamic viewport height", () => {
@@ -282,6 +314,13 @@ describe("ReaderSettingsMenu phone sheet", () => {
 
     expect(panel.style.paddingBottom).toContain("safe-area-inset-bottom");
     expect(panel.style.maxHeight).toBe("70dvh");
+    expect(panel.className).toContain("bottom-0");
+  });
+
+  test("renders the sheet variant with a dismissable backdrop", () => {
+    openSheet();
+    fireEvent.pointerDown(screen.getByTestId("reader-settings-backdrop"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   test("dragging down moves the sheet with the finger", () => {
@@ -336,16 +375,16 @@ describe("ReaderSettingsMenu phone sheet", () => {
     ).toBeInTheDocument();
   });
 
-  test("declares itself modal only when it renders as the phone sheet", () => {
+  test("declares itself modal in both layouts", () => {
     openSheet();
     expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
 
     cleanup();
-    openMenu(buildProps({ isOverlay: false }));
-    expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-modal");
+    openMenu(buildProps({ variant: "dialog" }));
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
   });
 
-  test("keeps Tab inside the sheet, wrapping at both ends", () => {
+  test("keeps Tab inside the dialog, wrapping at both ends", () => {
     const panel = openSheet();
     const focusables = focusableWithin(panel);
     expect(focusables.length).toBeGreaterThan(1);
@@ -394,7 +433,7 @@ describe("ReaderSettingsMenu phone sheet", () => {
     openSheet();
     const gear = screen.getByRole("button", { name: "Reader settings" });
 
-    fireEvent.click(screen.getByTestId("reader-settings-backdrop"));
+    fireEvent.pointerDown(screen.getByTestId("reader-settings-backdrop"));
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.activeElement).toBe(gear);

@@ -272,8 +272,8 @@ Documented inline suppressions that exist today, and why (do not "clean them up"
   `<canvas aria-hidden>` (Biome treats canvas as potentially focusable).
 - `AdminPage`: `role="meter"` on the memory gauge (native `<meter>` cannot render the
   two-tone bar consistently).
-- `ConfirmDialog` / `ReaderSettingsMenu`: mouse-only backdrop dismissal (Escape is the
-  keyboard path, and both the dialog and the sheet have their own close affordances).
+- `Dialog` (`components/dialog/`, plus `ConfirmDialog`): mouse-only backdrop dismissal (Escape is the
+  keyboard path, and the dialog has its own close affordance).
 - `WaveformSlot`: conditional `aria-label`, which only exists on the interactive slider variant.
 - `styles.css`: `!important` in the `prefers-reduced-motion` block must win the cascade.
 
@@ -772,6 +772,8 @@ Key files:
 - `web/src/features/admin/AdminPage.tsx`
 - `web/src/components/NavbarJobTitle.tsx` + `web/src/state/reader-title.ts`
   (the open job's title in the header, see “The open job's title in the app header”)
+- `web/src/components/dialog/` (the shared `Dialog` / `DialogSection` modal primitive) +
+  `web/src/lib/modal-stack.ts` (modal stacking, page scroll lock)
 - `web/src/hooks/useAppBootstrap.ts`
 - `web/src/lib/api.ts`
 - `web/src/lib/transport.ts`
@@ -826,6 +828,8 @@ Key files:
 - `web/src/components/ChunkConveyor.tsx` + `ReaderDock.tsx` (zoomed scrub strip; phone dock)
 - `web/src/components/Playbar.tsx` + `TransportControls.tsx` + `PlaybackButtons.tsx`
 - `web/src/features/reader/PlaybackSpeedControl.tsx` (speed presets + slider + numeric input, rendered inside the settings panel)
+- `web/src/components/dialog/` (`Dialog` + `DialogSection`: the one modal primitive), `web/src/lib/modal-stack.ts`
+  (modal stacking + reference-counted page scroll lock)
 - `web/src/components/ReaderSettingsMenu.tsx` + `web/src/state/reader-settings.ts`
 - `web/src/hooks/useChunkWaveforms.ts`, `useElementWidth.ts`, `useMediaQuery.ts`, `usePlaybackShortcuts.ts`, `useReaderSettings.ts`, `useScrollProgress.ts` (writes the bars' scroll progress as a CSS variable)
 - `server/app/media/peaks.py`
@@ -1683,29 +1687,44 @@ change — see “Playback speed”.
 - `resolveAnimatedMotion(mode, prefersReducedMotion)` is the single decision point
 combining the user's override with the OS preference; `useReaderMotion()` is its
 hook. Do not re-derive motion in a component.
-- The panel is an anchored popover on desktop and a bottom sheet on phones, both
-rendering one shared body. It uses native `input`s on purpose: the page-wide
+- The panel is a **proper modal dialog built on the shared `Dialog`**
+  (`web/src/components/dialog/`): centered with a blurred backdrop from tablet
+  widths up, and a bottom sheet on phones (`variant`). Both layouts render one
+  shared body of `DialogSection` cards (Playback / Reading / Transport /
+  Keyboard / Library), so the controls, labels and persistence cannot diverge.
+  The old implementation was a 288px anchored popover whose content ran off the
+  bottom of the screen.
+- `Dialog` owns every modal concern once, so a new dialog needs no plumbing:
+  `createPortal` to `<body>`, `aria-modal` + `aria-labelledby`, a focus trap,
+  Escape/backdrop dismissal, a reference-counted page scroll lock, focus
+  restoration (`returnFocusRef`, defaulting to whatever had focus), and a blurred
+  backdrop. `ConfirmDialog` is already just `Dialog` + a footer, which is the
+  pattern to copy rather than re-implementing a modal.
+- **Modals stack** (`lib/modal-stack.ts`). Escape closes only the topmost surface
+  and the page scroll lock is reference counted, so a confirm opened from inside
+  another dialog cannot dismiss both or unlock the page while the parent is
+  open. `Dialog` registers on mount and unregisters in its cleanup.
+- The panel uses native `input`s on purpose: the page-wide
 shortcut handler leaves form controls alone, so radios/checkboxes keep their own
 keyboard behaviour with no custom ARIA. Keep the label and the description
 separate (`htmlFor` + `aria-describedby`) — wrapping both in one `<label>` made the
-accessible name swallow the description.
+accessible name swallow the description. The switch rows and motion chips are
+styled native controls (a transparent checkbox laid over its track, an
+`sr-only` radio inside a chip), not `role="switch"` re-implementations.
 - The gear lives in the playbar's top row, not the metadata row: the metadata row
 fades out as the playbar compacts, and settings must stay reachable. Playback speed
 is inside the panel (its first section), which is why the gear is now the only
 extra control in that row; the playbar itself only carries a “1.5×” badge in the
 metadata row when the rate is off 1×.
-- **The phone sheet is modal.** While it is open the reader page is scroll-locked
-  (`body.style.overflow = "hidden"`, restored on close), the backdrop is
-  `touch-none overscroll-none` and the panel `overscroll-contain`. Without those,
-  a swipe on the sheet or its backdrop scrolled the reader text underneath — the
-  sheet felt like it was floating over a live page.
-- **The sheet is portalled to `<body>`** (`createPortal`), and that is required, not
-  stylistic. Rendered inline it inherited the sticky playbar wrapper's `z-30`
-  stacking context, so the phone dock (root, `z-40`) painted over it and cut off
-  the bottom of the panel — the shortcuts and the reset button were unreachable.
-  The portal puts the backdrop at `z-[60]` and the sheet at `z-[70]`, above the
-  header (`z-50`), the dock and the sidebar. The anchored desktop popover stays
-  inline because it must remain positioned against its trigger.
+- **The dialog is modal in both layouts.** While it is open the reader page is
+  scroll-locked, the backdrop is `touch-none overscroll-none` (sheet) and
+  Tab cannot leave the panel.
+- **The dialog is portalled to `<body>`**, and that is required, not stylistic.
+  Rendered inline it inherited the sticky playbar wrapper's `z-30` stacking
+  context, so the phone dock (root, `z-40`) painted over it and cut off the bottom
+  of the panel — the shortcuts and the reset button were unreachable. The portal
+  puts the backdrop at `z-[60]` and the panel above it (sheet `z-[70]`), above the
+  header (`z-50`), the dock and the sidebar.
 - The sheet sizes with `70dvh` (inline, with the `max-h-[70vh]` class as the
   fallback) and pads its bottom with `max(1rem, env(safe-area-inset-bottom))`, so
   the URL bar collapsing and the home indicator cannot clip the last control.
@@ -2553,7 +2572,8 @@ waiting worker is accepted. So:
 
 - `web/src/lib/build-info.ts` exposes `__BUILD_ID__`, injected by
   `vite.config.ts` (git sha in CI, otherwise the config-load timestamp). It is
-  shown in the reader settings sheet and in the reader diagnostics drawer.
+  shown in the reader settings dialog (both layouts) and in the reader
+  diagnostics drawer.
   **If that line is missing, the client is not running current code** — check
   that before investigating a “still broken” report.
 - `pwa/updates.ts` re-checks for a new worker when the app becomes visible or
@@ -3140,12 +3160,14 @@ same reset to any new suite that mounts `ReaderPage`.
 3". Use `{ name: "Play", exact: true }` whenever a substring could collide — the
 phone-dock test asserts a button count and would otherwise see six Play buttons.
 
-### 11. Sibling stacking contexts hide the settings popover
+### 11. Sibling stacking contexts hid the settings popover (now a portal)
 
 The playbar's top row and metadata row are siblings. With both at `z-10` the
 metadata row (later in the DOM) painted over the anchored settings popover, and
 the Download button intercepted clicks on it. The top row is `z-20` for this
-reason; a Playwright test caught it.
+reason; a Playwright test caught it. The settings UI is no longer anchored at
+all: `Dialog` portals to `<body>` at `z-[60]`, which is what keeps it above the
+phone dock, the header and the sidebar. Keep new modals on that primitive.
 
 ### 12. Tests are typechecked — keep them that way
 
@@ -3742,6 +3764,27 @@ Reader-settings sheet round:
 2. **Swipe down to dismiss**, with a grabber to advertise it. The gesture arms only
    at the panel's scroll top, so the settings list still scrolls; distance **or**
    flick closes it (`lib/sheet-gesture.ts`, `useSheetDismissGesture`).
+
+Shared-dialog round:
+
+1. **Reader settings is a proper modal dialog**, not a 288px anchored popover.
+   Centered with a blurred backdrop from tablet widths up, and the existing
+   swipe-dismissable bottom sheet on phones; the body is a two-column grid of
+   `DialogSection` cards (Playback / Reading / Transport / Keyboard / Library)
+   with the build id and reset in the footer.
+2. **`components/dialog/Dialog.tsx` is the one modal primitive** (portal,
+   `aria-modal` + `aria-labelledby`, focus trap, Escape/backdrop dismissal,
+   scroll lock, focus restoration, blurred backdrop, `dialog`/`sheet` layouts).
+   `ConfirmDialog` was rewritten on top of it, which also removed its duplicated
+   `confirm-dialog-title` id and gave it the missing focus trap, scroll lock and
+   focus restoration.
+3. **Modals stack** (`lib/modal-stack.ts`): Escape closes only the topmost
+   surface and the scroll lock is reference counted, so a confirm opened from a
+   dialog cannot dismiss both or unlock the page while its parent is open.
+4. **Backdrop dismissal is a press on the backdrop**, not a click that may have
+   started inside the panel, so dragging text out of a dialog no longer closes it.
+5. **Tablets (768–1023px) get the dialog too**; only phone widths keep the sheet,
+   which leaves the swipe gesture and the bottom-dock stacking unchanged.
 
 Playback-speed round:
 
