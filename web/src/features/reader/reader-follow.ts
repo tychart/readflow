@@ -17,7 +17,7 @@ export interface FollowScrollTargetInput {
   /** Screen regions occupied by fixed/sticky reader controls. */
   topInset: number;
   bottomInset: number;
-  /** A new active chunk should be aligned immediately, not merely checked. */
+  /** The active chunk just changed, so re-centre instead of only checking. */
   forceAlign: boolean;
 }
 
@@ -32,6 +32,12 @@ function clampUnit(value: number): number {
 /**
  * Return a document scroll target when the current spoken point has moved out
  * of the readable band, or `null` when no scroll is needed.
+ *
+ * The spoken point is the proportional position **inside** the block, not its
+ * top. Reading speed is not uniform across a block, so the position is only an
+ * approximation — but it is the only information available, and it is what
+ * makes "show me where I am" land on the sentence being spoken instead of the
+ * start of a chunk that may be several screens tall.
  */
 export function followScrollTarget({
   chunkTop,
@@ -49,11 +55,7 @@ export function followScrollTarget({
   const readableHeight = readableBottom - readableTop;
   if (readableHeight <= 0 || chunkHeight <= 0) return null;
 
-  // On entering a chunk, orient the reader from its beginning. Once it is
-  // active, follow an approximate point inside it so oversized blocks can move
-  // naturally through the viewport without a per-tick forced scroll.
-  const spokenPoint =
-    chunkTop + (forceAlign ? 0 : chunkHeight * clampUnit(progress));
+  const spokenPoint = chunkTop + chunkHeight * clampUnit(progress);
   const safeTop = readableTop + readableHeight * SAFE_TOP_RATIO;
   const safeBottom = readableTop + readableHeight * SAFE_BOTTOM_RATIO;
 

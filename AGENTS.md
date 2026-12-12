@@ -1159,6 +1159,68 @@ Rules and the traps behind them:
   the fully compact geometry. jsdom cannot check `calc()`, so that test is the real
   guard; do not replace it with a unit assertion.
 
+### Smart follow (a converging scroll, never a timer)
+
+`reader-follow.ts` (pure geometry) + `useReaderFollow.ts` (the loop) + 
+`ReaderFollowButton.tsx` (the control). Follow keeps the **spoken point** inside a
+comfortable band (18–82% of the area between the chrome and the bottom inset) and
+re-centres it at 38% when it leaves. It is a device-local setting
+(`ReaderSettings.smartFollow`, off by default), and any manual scroll intent
+pauses it.
+
+The spoken point is `chunkTop + chunkHeight * progress`, **not** the chunk's top.
+Reading speed inside a block is not uniform, so `progress` (the fraction of that
+chunk's audio already played) is only an approximation — but a chunk can be
+several screens tall, and aligning its top is what made “show me where I am”
+land on the first line of a long chunk instead of the sentence being spoken.
+`forceAlign` (ignore the band, always re-centre) is set only when the active
+chunk **changed**; resuming follow mid-chunk checks the band first, so an already
+visible reading position is left alone.
+
+**Follow is a converging loop, and that is the whole fix for “it jumps a bit and
+stops”.** Chunk blocks are `content-visibility: auto` with
+`contain-intrinsic-size: auto 160px`, so a block that has never been on screen
+reports an *estimate*, and the document height changes as blocks along the jump
+get measured. Measured in Chromium on a 1000-block document (504px real blocks):
+the first computed target was 150,995px while the true position was 437,547px,
+and a single native smooth scroll lands exactly on its (wrong) target. So one
+`scrollTo` can never be right for a long jump, and the old code's single
+movement is why each toggle of the button moved the page a bit further.
+
+The loop: evaluate → scroll → **wait for the page to stop** → evaluate again.
+Invariants:
+
+- **The settle signal is the position, not a timer.** `watchForSettle` polls the
+  actual `scrollY` on animation frames and settles after
+  `SETTLE_QUIET_FRAMES` (2) frames without movement. `scrollend` is deliberately
+  not used: Safari only got it in 26. `SETTLE_MAX_FRAMES` (≈3s) releases the
+  latch if nothing ever moves.
+- **The latch must be released and re-evaluated.** Clearing the pending target
+  without re-running the evaluation is exactly the reported bug: while paused no
+  dependency changes, so the hook sat idle until the user toggled it. The
+  `useReducer` counter (`noteSettled`) re-runs the effect with fresh layout — do
+  not turn the settle path back into a bare ref reset.
+- **Never retarget a movement in flight.** While a pending target exists the
+  effect returns early; retargeting on every playback tick is what produced the
+  earlier jitter (commit 6e9340e).
+- **Long distances are jumped, not animated** (`ANIMATED_JUMP_MAX_VIEWPORTS`,
+  1.5 × viewport). Interpolating a book-length correction takes seconds — the
+  same jump needed 11 × 1.6s smooth hops, versus 2 × ~50ms instant steps — and
+  an instant step also lets the browser resolve the skipped-content estimates
+  much faster. Short corrections keep `behavior: "smooth"` so following stays
+  calm while listening.
+- **`MAX_FOLLOW_STEPS` (8) bounds the chain** so a layout that never settles
+  cannot scroll forever. It resets when the active chunk changes, when the band
+  is satisfied, and when follow is switched off.
+- A viewport **resize** (URL bar collapsing, orientation change) moves the band
+  without scrolling, so it re-triggers one evaluation, rAF-coalesced.
+
+jsdom has no layout, so the geometry is pinned by `reader-follow.test.ts` and the
+loop by `useReaderFollow.test.tsx` (synthetic rects that move as the page lands —
+including “finishes the jump once the page comes to rest, even while paused”).
+There is no e2e for it: the reader's active chunk comes from real playback, and
+Playwright's bundled Chromium cannot decode the AAC chunks the API serves.
+
 ### The open job's title in the app header (`NavbarJobTitle`)
 
 The header labels the document once the reader's own `<h2>` has scrolled away.
@@ -3672,6 +3734,21 @@ Release and container-correctness round:
    `READFLOW_MEDIA_DIR` (mandatory since the durability change) and asserted
    `/api/voices`, which requires a session; it now sets the media dir and checks
    the voice files in the image.
+
+Smart-follow round:
+
+1. **Follow converges instead of jumping once.** The settle latch released but
+   nothing re-evaluated, so a paused reader stopped after one (mis-measured)
+   movement and only continued when the button was toggled. The settle watcher
+   now re-runs the evaluation, and it detects the stop from the actual scroll
+   position on animation frames (no timer, no `scrollend`, which Safari lacks).
+2. **The spoken point, not the chunk top**, is aligned, so resuming follow
+   mid-chunk lands on the sentence being spoken; resuming when the point is
+   already visible moves nothing.
+3. **Long corrections are instant, short ones animate**, because a book-length
+   jump needed 11 × 1.6s smooth hops versus 2 × ~50ms instant steps, and the
+   instant step also resolves the `content-visibility` estimates faster.
+   `MAX_FOLLOW_STEPS` bounds a layout that never settles.
 
 ## Agent Workflow Checklist
 

@@ -46,6 +46,34 @@ describe("followScrollTarget", () => {
     ).toBe(2_605.92);
   });
 
+  test("aims at the spoken point, not the top of a long chunk", () => {
+    // Halfway through a 2000px block is 1000px below its first line. Aligning
+    // the block's top would leave the sentence being spoken off screen.
+    expect(
+      followScrollTarget({
+        ...viewport,
+        chunkTop: 1_400,
+        chunkHeight: 2_000,
+        progress: 0.5,
+        forceAlign: false,
+      }),
+    ).toBe(2_005.92);
+  });
+
+  test("leaves an already visible reading position alone", () => {
+    // Resuming follow mid-chunk only moves the page when the spoken point is
+    // actually out of the readable band.
+    expect(
+      followScrollTarget({
+        ...viewport,
+        chunkTop: 1_400,
+        chunkHeight: 2_000,
+        progress: 0.05,
+        forceAlign: false,
+      }),
+    ).toBeNull();
+  });
+
   test("declines an impossible readable viewport", () => {
     expect(
       followScrollTarget({
