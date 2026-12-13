@@ -87,3 +87,7 @@ jobs:
         with:
           name: playwright-report
           path: web/playwright-report
+          # Playwright only writes the HTML report when a test fails; on a
+          # green run the directory does not exist, and uploading nothing is
+          # expected rather than a warning.
+          if-no-files-found: ignore
