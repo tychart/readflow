@@ -5,13 +5,13 @@
   "type": "module",
   "packageManager": "bun@1.4.2",
   "scripts": {
-    "dev": "vite",
-    "build": "bun run typecheck && vite build",
-    "preview": "vite preview",
+    "dev": "bunx --bun vite",
+    "build": "bun run typecheck && bunx --bun vite build",
+    "preview": "bunx --bun vite preview",
     "lint": "biome check ..",
     "lint:fix": "biome check --write ..",
     "ci": "biome ci ..",
-    "typecheck": "tsc --noEmit -p tsconfig.build.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.app.json",
+    "typecheck": "bunx --bun tsc --noEmit -p tsconfig.build.json && bunx --bun tsc --noEmit -p tsconfig.node.json && bunx --bun tsc --noEmit -p tsconfig.app.json",
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
@@ -40,5 +40,8 @@
     "vite": "^6.3.5",
     "vite-plugin-pwa": "^2.0.0",
     "vitest": "^3.1.2"
+  },
+  "engines": {
+    "node": ">=26"
   }
 }

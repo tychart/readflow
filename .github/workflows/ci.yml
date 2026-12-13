@@ -15,15 +15,16 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      # Bun installs and drives the scripts; Vite/Vitest/Playwright binaries keep
-      # their `#!/usr/bin/env node` shebang, so a Node runtime must be on PATH.
-      - uses: actions/setup-node@v4
+      # Bun installs, builds, typechecks and serves the app. Node 26 exists only
+      # for the two tools that still need it: Vitest (its module mocking depends
+      # on Node's loader) and Playwright (officially Node-only).
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - run: bun install --frozen-lockfile
       # `biome ci` = format + lint + import organization, read-only.
       - run: bun run ci
@@ -31,7 +32,7 @@ jobs:
       # specs, and the unit tests (`tsconfig.app.json`).
       - run: bun run typecheck
       - run: bun run test:coverage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: web-coverage
@@ -43,11 +44,11 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.15"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10.4.2
       # Media packaging and the m4a/mp3/opus/flac/wav export tests shell out to
       # ffmpeg. The runner image does not ship it, which is what made every
       # server-ci run fail on `FileNotFoundError: 'ffmpeg'`.
@@ -58,7 +59,7 @@ jobs:
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pyright
       - run: uv run --no-sync pytest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: server-coverage
@@ -70,17 +71,18 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - uses: actions/setup-node@v4
+      # Playwright needs a real Node runtime; the Vite server below runs on Bun.
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - run: bun install --frozen-lockfile
       - run: bunx playwright install --with-deps chromium
       - run: bun run test:e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: playwright-report

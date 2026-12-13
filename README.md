@@ -118,7 +118,7 @@ real request still performs lazy model loading.
 ### Requirements
 
 - Python 3.15 and [uv](https://docs.astral.sh/uv/)
-- Bun (Node remains on `PATH` for Vite/Vitest/Playwright shims)
+- Bun 1.4+ (Node 26 is only needed for the Vitest and Playwright CLIs; see `web/.node-version`)
 - ffmpeg
 - Postgres 18, or Podman/Docker so `scripts/dev.sh` can start it
 - Podman or Docker for the pinned audio.cpp container, plus its four locked model

@@ -243,10 +243,14 @@ Toolchain split — do not mix these up:
   system 3.15, `uv` must be recent enough to download one: uv 0.11.x only knows `3.15.0a8`
   and fails with `No download found for request: cpython-3.15.2`, while `uv self update`
   (0.13+) resolves the released build.
-- Node is still required on PATH because the Vite/Vitest/Playwright binaries keep their
-  `#!/usr/bin/env node` shebang, and `bun run` executes `node_modules/.bin/*` shims with Node
-  by default (that is bun's documented behavior; `bun --bun run` forces bun's runtime instead).
-  Playwright in particular requires Node. Do not "fix" this by adding `--bun` everywhere.
+- **Bun is the default runtime for the web toolchain.** `bun install`, `bun run`, and the
+  `dev` / `build` / `typecheck` scripts run on Bun: Vite and `tsc` go through `bunx --bun`
+  (and `oven/bun` is the image builder), so neither needs Node. Node 26 is pinned in
+  `web/.node-version` and CI's `setup-node`, and is kept **only** for Vitest and
+  Playwright: Vitest's module loader/`vi.mock` is Node-specific (the suite fails under
+  `bun --bun`), and Playwright is officially Node-only. The Playwright `webServer` still
+  starts Vite with `bunx --bun vite`. Do not change `test`, `test:run`, `test:coverage` or
+  `test:e2e` to force Bun.
 - **Biome** owns all JS/TS/JSON/YAML formatting, linting and import organization. There is
   no ESLint and no Prettier; do not add either back (see “Formatting and linting: Biome”).
 

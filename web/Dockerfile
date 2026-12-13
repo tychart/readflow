@@ -21,7 +21,8 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
 COPY . .
-# `bun run build` = tsc typecheck + vite build → /app/dist
+# `bun run build` = Bun typecheck (tsc) + Bun Vite build → /app/dist. The
+# builder image is Bun, not Node; `bunx --bun` is what keeps both tools on Bun.
 RUN bun run build
 
 # ── Stage 2: serve ────────────────────────────
