@@ -237,7 +237,10 @@ Toolchain split — do not mix these up:
   `uuid.uuid7()`, which `app/core/ids.py` mints every id with. Two consequences worth knowing:
   the formatter writes PEP 758 `except A, B:` (valid 3.14+, and why `ruff format` “changed” three
   files for no functional reason), and **every dependency must ship a `cp315`/`abi3` wheel**
-  because the slim image has no compiler — see “Containers” below.
+  because the slim image has no compiler — see “Containers” below. On a machine without a
+  system 3.15, `uv` must be recent enough to download one: uv 0.11.x only knows `3.15.0a8`
+  and fails with `No download found for request: cpython-3.15.2`, while `uv self update`
+  (0.13+) resolves the released build.
 - Node is still required on PATH because the Vite/Vitest/Playwright binaries keep their
   `#!/usr/bin/env node` shebang, and `bun run` executes `node_modules/.bin/*` shims with Node
   by default (that is bun's documented behavior; `bun --bun run` forces bun's runtime instead).
