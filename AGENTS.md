@@ -597,9 +597,21 @@ rebuilt database simply starts consistent.
   Starlette, SQLAlchemy, httpx and pytest on their existing pins. Check wheels before
   bumping anything that compiles, and rebuild the image to prove it.
 - **Dependencies install before the source is copied.** `uv sync
-  --no-install-project` runs on `pyproject.toml`/`uv.lock` alone, then `COPY
-  app/`, then a second `uv sync` installs the project, preserving useful layer
-  caching for ordinary Python edits.
+  --locked --no-dev --no-install-project` runs on `pyproject.toml`/`uv.lock` alone,
+  then `COPY app/`, then a second `uv sync` installs the project, preserving useful
+  layer caching for ordinary Python edits. `--locked` (not `--frozen`) is deliberate:
+  it fails the build when the lockfile disagrees with `pyproject.toml` instead of
+  silently shipping a venv nobody resolved. uv's HTTP cache is a `--mount=type=cache`,
+  so rebuilds reuse downloads without baking the cache into a layer.
+- **Nothing is rewritten just to change its owner.** `COPY --chown=readflow:readflow`
+  (and `--chmod=755` on the entrypoint) instead of a `RUN chown -R /app`: the rewrite
+  copied the whole 160 MB venv into a second layer, which is precisely what the
+  difference between the 1 GB and 832 MB image was. `test_dockerfile.py` asserts the
+  absence of `chown -R`, that uv and `uv sync` never appear in the runtime half, and
+  that every sync uses `--locked`.
+- **The runtime stage has no uv and no compiler.** That is why the `CMD` runs
+  `uvicorn` from `/app/.venv/bin` on `PATH` rather than `uv run`, and why a missing
+  wheel is a build failure rather than a slow source build.
 - **`READFLOW_MEDIA_DIR` is mandatory**, so anything that boots the image must
   set it — including `scripts/compose-smoke.sh`, which silently stopped
   starting when the temp-dir fallback was removed. Both compose files and the

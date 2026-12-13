@@ -7,13 +7,18 @@
 # Python 3.15 is the floor because `app/core/ids.py` uses the stdlib
 # `uuid.uuid7()` (3.14+); the project pins a single minor, so the base image and
 # `requires-python` must move together.
+#
+# Two stages, so the final image contains Python, the built `.venv`, the app and
+# nothing else: no uv, no compiler, no package manager.
 
 FROM docker.io/library/python:3.15-slim AS builder
 
 # The uv binary, pinned to the exact release this lockfile was generated with.
+# Copying just the binary (rather than using Astral's combined `uv:python3.x`
+# image) keeps the Python and uv versions independently pinned, and the binary
+# never reaches the runtime stage.
 COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /bin/uv
 
-# The base image already provides the interpreter; never download another.
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never
@@ -21,16 +26,24 @@ ENV UV_LINK_MODE=copy \
 WORKDIR /app
 
 # Dependencies install before the source is copied, so an ordinary Python edit
-# reuses the cached dependency layer.
+# reuses this layer. `--locked` fails the build if `uv.lock` and
+# `pyproject.toml` disagree instead of resolving something the image was not
+# tested against. The cache mount keeps uv's HTTP cache across builds without
+# baking it into a layer.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-install-project
 
 COPY app ./app
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev
 
 
 FROM docker.io/library/python:3.15-slim AS runtime
 
+# `/app/.venv/bin` first, so `python` and `uvicorn` resolve to the venv.
+# `UV_COMPILE_BYTECODE` wrote the `.pyc` files at build time, and
+# `PYTHONDONTWRITEBYTECODE` stops the runtime writing a second copy.
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -50,15 +63,17 @@ RUN apt-get update \
     && chown readflow:readflow /rendered-audio
 
 WORKDIR /app
-COPY --from=builder /app/.venv /app/.venv
-COPY app ./app
-COPY voices ./voices
-COPY alembic.ini ./alembic.ini
-COPY alembic ./alembic
-COPY docker-entrypoint.sh ./docker-entrypoint.sh
-COPY main.py ./main.py
-RUN chmod +x /app/docker-entrypoint.sh \
-    && chown -R readflow:readflow /app /rendered-audio
+
+# `--chown` on the copy itself: a `chown -R` after copying rewrites every file
+# into a second layer, which duplicated the whole 160 MB venv. The entrypoint is
+# copied `--chmod` for the same reason (no `chmod` layer).
+COPY --from=builder --chown=readflow:readflow /app/.venv /app/.venv
+COPY --chown=readflow:readflow app ./app
+COPY --chown=readflow:readflow voices ./voices
+COPY --chown=readflow:readflow alembic.ini ./alembic.ini
+COPY --chown=readflow:readflow alembic ./alembic
+COPY --chown=readflow:readflow main.py ./main.py
+COPY --chown=readflow:readflow --chmod=755 docker-entrypoint.sh ./docker-entrypoint.sh
 
 USER readflow
 EXPOSE 8000
