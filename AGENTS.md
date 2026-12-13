@@ -2839,6 +2839,8 @@ Current useful env vars:
   URL is the container `scripts/dev.sh` starts, anything else is external)
 - `READFLOW_AUDIO_CPP_MODELS_DIR=<path>` (the four locked GGUF packages the container
   mounts read-only; `DEV_AUDIO_BACKEND=cpu` swaps in the pinned CPU image)
+- `HOST_URL=<hostname>` (dev/reverse-proxy only: Vite's allowed Host **and** the api's
+  origin allowlist — `READFLOW_HOST_URL` is the same setting, so one value covers both)
 - `READFLOW_SCHEDULER_AUTOSTART=true|false`
 - `READFLOW_MEDIA_DIR=<path>` (**required**: rendered audio must live on a path that
   survives a restart; `MediaStore` raises `MediaDirNotConfiguredError` with an

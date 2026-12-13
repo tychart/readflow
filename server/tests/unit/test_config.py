@@ -30,6 +30,22 @@ def test_app_fixture_can_override_provider_to_fake(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
+def test_host_url_is_readable_as_host_url_too(monkeypatch):
+    """`HOST_URL` is the name Vite reads from the same `.env`; one value must
+    configure both the dev server's allowed host and the api's origin allowlist.
+    """
+    monkeypatch.setenv("HOST_URL", "readflow.example.com")
+    assert Settings().host_url == "readflow.example.com"
+
+    monkeypatch.delenv("HOST_URL")
+    monkeypatch.setenv("READFLOW_HOST_URL", "readflow.internal")
+    assert Settings().host_url == "readflow.internal"
+
+    # The explicit ReadFlow name wins when a file sets both.
+    monkeypatch.setenv("HOST_URL", "readflow.example.com")
+    assert Settings().host_url == "readflow.internal"
+
+
 def test_recovery_refuses_mass_loss_unless_the_operator_opts_in(monkeypatch, tmp_path):
     """A wrong media root must fail closed, and the override must be reachable.
 

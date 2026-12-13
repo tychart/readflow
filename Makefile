@@ -60,7 +60,9 @@ PG_PORT ?= 5432
 # cluster `make db-up`/`dev.sh` actually created.
 PG_USER ?= $(or $(POSTGRES_USER),readflow)
 PG_PASSWORD ?= $(or $(POSTGRES_PASSWORD),readflow)
-PG_IMAGE ?= docker.io/library/postgres:18
+# One name for the Postgres image, shared with the Compose `pg` service, so a
+# local dev container and a deployment cannot drift apart.
+PG_IMAGE ?= $(or $(READFLOW_PG_IMAGE),docker.io/library/postgres:18)
 PG_URL ?= postgresql+psycopg://$(PG_USER):$(PG_PASSWORD)@127.0.0.1:$(PG_PORT)/readflow
 TEST_PG_URL ?= postgresql+psycopg://$(PG_USER):$(PG_PASSWORD)@127.0.0.1:$(PG_PORT)/readflow_test
 

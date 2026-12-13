@@ -137,7 +137,7 @@ web_url="http://localhost:$web_port"
 # the loopback default that `make db-up` also uses.
 PG_CONTAINER="${DEV_PG_CONTAINER:-readflow-dev-pg}"
 PG_VOLUME="${DEV_PG_VOLUME:-readflow-dev-pgdata}"
-PG_IMAGE="${DEV_PG_IMAGE:-docker.io/library/postgres:18}"
+PG_IMAGE="${READFLOW_PG_IMAGE:-docker.io/library/postgres:18}"
 PG_USER="${POSTGRES_USER:-readflow}"
 PG_PASSWORD="${POSTGRES_PASSWORD:-readflow}"
 PG_DB="${POSTGRES_DB:-readflow}"

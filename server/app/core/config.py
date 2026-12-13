@@ -122,8 +122,13 @@ class Settings(BaseSettings):
     # scheme://host[:port]. The request's own Host is always allowed.
     allowed_origins: str = ""
     # Hostname the app is served on behind a reverse proxy (dev/proxy only). It
-    # is accepted as an `Origin` host alongside `allowed_origins`.
-    host_url: str = ""
+    # is accepted as an `Origin` host alongside `allowed_origins`. Both
+    # spellings work, because `HOST_URL` is the name Vite reads from the same
+    # `.env` for its allowed-host list: one value covers the whole dev/proxy
+    # origin. `READFLOW_HOST_URL` wins when both are set.
+    host_url: Annotated[
+        str, Field(validation_alias=AliasChoices("READFLOW_HOST_URL", "HOST_URL"))
+    ] = ""
     # 30 days absolute, 7 days idle. A session that is used every day still
     # expires a month after login, which bounds the damage of a stolen token.
     session_absolute_seconds: float = 30 * 24 * 60 * 60
