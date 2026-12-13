@@ -99,6 +99,13 @@ export async function refreshChapterChunks(
     title: detail?.title ?? chapter.title,
     isTerminal: detail ? isTerminalStatus(detail.status) : chapter.isTerminal,
     audioEpoch: detail?.audio_epoch ?? chapter.audioEpoch,
+    // The init segment only exists once a chunk has been packaged, so a fresh
+    // load of a live job opens with `null` and learns it here. Only the origin
+    // chapter's source reaches the stream, so this is what un-sticks a listener
+    // who pressed play before the first chunk was rendered. An absent URL never
+    // erases a known one.
+    initSegmentUrl: manifest.init_segment_url ?? chapter.initSegmentUrl,
+    mimeType: manifest.mime_type,
     folderId: detail?.folder_id ?? chapter.folderId,
     nextJobId: detail?.next_job_id ?? chapter.nextJobId,
     previousJobId: detail?.previous_job_id ?? chapter.previousJobId,

@@ -245,3 +245,42 @@ describe("loadJobIntoPlayer", () => {
     expect(usePlayerStore.getState().job).toBeNull();
   });
 });
+
+describe("loadJobIntoPlayer stream source", () => {
+  test("opens a job whose init segment does not exist yet", async () => {
+    // `router.get_manifest` only reports an init segment once a chunk has been
+    // packaged, so a listener starting a live job opens on `null`. The chapter
+    // records that as its source and `syncChapter` refreshes it with the first
+    // chunk — the reason the source cannot be frozen when the stream is opened.
+    detail = buildDetail({
+      status: "queued",
+      chunks: [],
+      total_chunks_emitted: 0,
+      total_chunks_completed: 0,
+      buffered_seconds: 0,
+    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/manifest")) {
+        return {
+          ok: true,
+          json: async () => ({
+            mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+            init_segment_url: null,
+            chunks: [],
+            audio_epoch: 0,
+          }),
+        };
+      }
+      return { ok: true, json: async () => detail };
+    }) as unknown as typeof fetch;
+
+    await loadJobIntoPlayer("job-1", { autoplay: true });
+
+    const state = usePlayerStore.getState();
+    expect(state.playIntent).toBe(true);
+    expect(state.chapters[0].initSegmentUrl).toBeNull();
+    expect(state.manifest?.init_segment_url).toBeNull();
+    expect(state.manifest?.mime_type).toBe('audio/mp4; codecs="mp4a.40.2"');
+  });
+});

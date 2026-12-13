@@ -31,6 +31,8 @@ function chapter(jobId: string, chunkCount: number): PlaylistChapter {
     title: jobId,
     isTerminal: true,
     audioEpoch: 0,
+    initSegmentUrl: "/api/jobs/chunks/init",
+    mimeType: 'audio/mp4; codecs="mp4a.40.2"',
     folderId: null,
     nextJobId: null,
     previousJobId: null,
@@ -47,11 +49,6 @@ function chapter(jobId: string, chunkCount: number): PlaylistChapter {
 function openTwoChapters() {
   usePlayerStore.getState().setPlaylist({
     chapters: [chapter("job-1", 10), chapter("job-2", 10)],
-    source: {
-      initSegmentUrl: "/init.mp4",
-      mimeType: 'audio/mp4; codecs="mp4a.40.2"',
-      audioEpoch: 0,
-    },
   });
   usePlayerStore.getState().syncOutputs({
     currentTimeSeconds: 30,
@@ -90,11 +87,6 @@ describe("useNowPlaying", () => {
           jobDurationSeconds: 40,
         },
       ],
-      source: {
-        initSegmentUrl: "/init.mp4",
-        mimeType: 'audio/mp4; codecs="mp4a.40.2"',
-        audioEpoch: 0,
-      },
     });
     usePlayerStore.getState().syncOutputs({
       currentTimeSeconds: 25,

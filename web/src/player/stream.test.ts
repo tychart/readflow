@@ -47,6 +47,8 @@ function chapter(
     title: jobId,
     isTerminal: true,
     audioEpoch: 0,
+    initSegmentUrl: "/api/jobs/chunks/init",
+    mimeType: 'audio/mp4; codecs="mp4a.40.2"',
     folderId: null,
     nextJobId: null,
     previousJobId: null,
@@ -62,11 +64,6 @@ function chapter(
 function openChapter(overrides: Partial<PlaylistChapter> = {}) {
   usePlayerStore.getState().setPlaylist({
     chapters: [chapter("job-1", overrides)],
-    source: {
-      initSegmentUrl: "/init.mp4",
-      mimeType: 'audio/mp4; codecs="mp4a.40.2"',
-      audioEpoch: 0,
-    },
   });
 }
 
@@ -212,6 +209,54 @@ describe("ensureStreamAhead", () => {
     // them, and appending them at stream 0 would play the wrong audio.
     expect(state.manifest?.chunks.map((entry) => entry.index)).toEqual([0, 1]);
     expect(state.chapters[0].timelineChunks).toHaveLength(4);
+  });
+
+  test("takes an init segment that only appears while the chapter renders", async () => {
+    // A listener who presses play on a brand-new job opens a chapter whose
+    // manifest has no init segment yet (`router.get_manifest` reports the file
+    // on disk). The chapter has to learn it, or the stream never primes and the
+    // reader sits on "Loading audio…" after the awaited chunk arrives.
+    openChapter({
+      isTerminal: false,
+      initSegmentUrl: null,
+      chunks: [],
+      durationSeconds: 0,
+      jobDurationSeconds: 0,
+    });
+    expect(usePlayerStore.getState().manifest?.init_segment_url).toBeNull();
+
+    getManifest.mockResolvedValue({
+      mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+      init_segment_url: "/api/jobs/job-1/chunks/init",
+      audio_epoch: 0,
+      chunks: [chunk(0)],
+    } as never);
+
+    await ensureStreamAhead();
+
+    const state = usePlayerStore.getState();
+    expect(state.chapters[0].initSegmentUrl).toBe(
+      "/api/jobs/job-1/chunks/init",
+    );
+    expect(state.manifest?.init_segment_url).toBe(
+      "/api/jobs/job-1/chunks/init",
+    );
+  });
+
+  test("an absent init segment never erases a known one", async () => {
+    openChapter({ isTerminal: false, chunks: [chunk(0)] });
+    getManifest.mockResolvedValue({
+      mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+      init_segment_url: null,
+      audio_epoch: 0,
+      chunks: [chunk(0), chunk(1)],
+    } as never);
+
+    await ensureStreamAhead();
+
+    expect(usePlayerStore.getState().manifest?.init_segment_url).toBe(
+      "/api/jobs/chunks/init",
+    );
   });
 
   test("refreshes a chapter that is still rendering instead of moving on", async () => {

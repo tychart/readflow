@@ -14,7 +14,11 @@ import {
   playerRequestGesture,
   usePlayerStore,
 } from "./player-store";
-import { createChapter, type PlaylistChapter } from "./playlist";
+import {
+  createChapter,
+  DEFAULT_STREAM_MIME,
+  type PlaylistChapter,
+} from "./playlist";
 
 /**
  * Opening a chapter, and turning a fetched job into a playlist chapter.
@@ -98,7 +102,7 @@ export function buildChapter(
   payload: ChapterPayload,
   { fromSeconds }: { fromSeconds: number },
 ): PlaylistChapter {
-  const { detail } = payload;
+  const { detail, manifest } = payload;
   const { chunks, timelineChunks, audioStartSeconds } = chapterChunks(
     detail,
     fromSeconds,
@@ -112,6 +116,12 @@ export function buildChapter(
       folderId: detail.folder_id ?? null,
       nextJobId: detail.next_job_id ?? null,
       previousJobId: detail.previous_job_id ?? null,
+    },
+    // A job that has not rendered a chunk yet has no init segment; the URL
+    // arrives with the first packaged chunk and `syncChapter` refreshes it.
+    source: {
+      initSegmentUrl: manifest?.init_segment_url ?? null,
+      mimeType: manifest?.mime_type ?? DEFAULT_STREAM_MIME,
     },
     chunks,
     timelineChunks,
@@ -204,11 +214,6 @@ export async function loadJobIntoPlayer(
 
   usePlayerStore.getState().setPlaylist({
     chapters: [chapter],
-    source: {
-      initSegmentUrl: manifest?.init_segment_url ?? null,
-      mimeType: manifest?.mime_type ?? 'audio/mp4; codecs="mp4a.40.2"',
-      audioEpoch: payload.detail.audio_epoch,
-    },
     currentJobId: chapter.jobId,
     playIntent: autoplay,
   });

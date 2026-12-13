@@ -197,14 +197,6 @@ export function getPlayerControls(): PlayerControls | null {
   return controls;
 }
 
-export interface StreamSource {
-  /** The stream's init segment: every chapter in a folder shares one codec. */
-  initSegmentUrl: string | null;
-  mimeType: string;
-  /** Part of the media hook's stream key, together with the origin chapter. */
-  audioEpoch: number;
-}
-
 interface PlayerStore extends PlayerOutputs {
   /**
    * The media stream: chapters appended back to back, in play order. A chapter
@@ -212,8 +204,9 @@ interface PlayerStore extends PlayerOutputs {
    * `playlist.ts`.
    */
   chapters: PlaylistChapter[];
-  streamSource: StreamSource | null;
-  /** The chapter the playhead is inside: what every surface calls "now playing". */
+  /**
+   * The chapter the playhead is inside: what every surface calls "now playing".
+   */
   job: PlayerJob | null;
   /** The flat stream manifest handed to the media hook. */
   manifest: JobManifest | null;
@@ -245,7 +238,6 @@ interface PlayerStore extends PlayerOutputs {
   /** Replace the whole stream (open a chapter, or rebuild after a seek). */
   setPlaylist(input: {
     chapters: PlaylistChapter[];
-    source: StreamSource;
     currentJobId?: string;
     playIntent?: boolean;
   }): void;
@@ -296,20 +288,8 @@ function describeChapter(
   };
 }
 
-function buildStreamManifest(
-  chapters: PlaylistChapter[],
-  source: StreamSource | null,
-) {
-  return buildPlaylistManifest(
-    chapters,
-    source?.initSegmentUrl ?? null,
-    source?.audioEpoch ?? 0,
-  );
-}
-
 const EMPTY_PLAYLIST = {
   chapters: [] as PlaylistChapter[],
-  streamSource: null,
   job: null,
   manifest: null,
   chunks: [] as Chunk[],
@@ -328,7 +308,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   playIntent: false,
   lastSyncError: null,
 
-  setPlaylist: ({ chapters, source, currentJobId, playIntent }) =>
+  setPlaylist: ({ chapters, currentJobId, playIntent }) =>
     set((state) => {
       const chained = chainChapters(chapters);
       // Opening the *first* chapter keeps intent the listener already
@@ -338,9 +318,8 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       return {
         ...IDLE_OUTPUTS,
         ...describeChapter(chained, currentJobId ?? chained[0]?.jobId ?? null),
-        manifest: buildStreamManifest(chained, source),
+        manifest: buildPlaylistManifest(chained),
         chapters: chained,
-        streamSource: source,
         // Every replacement is a new stream origin, even when the playlist
         // happens to be identical (reopening a chapter at an earlier position),
         // so the media hook must rebuild rather than keep the old buffer.
@@ -358,7 +337,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       // The playhead keeps its chapter: appending must not disturb the stream.
       return {
         chapters: next,
-        manifest: buildStreamManifest(next, state.streamSource),
+        manifest: buildPlaylistManifest(next),
       };
     }),
 
@@ -374,7 +353,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       return {
         chapters: chained,
         ...describeChapter(chained, state.job?.id ?? null),
-        manifest: buildStreamManifest(chained, state.streamSource),
+        manifest: buildPlaylistManifest(chained),
       };
     }),
 

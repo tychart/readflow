@@ -19,6 +19,8 @@ function OpenJob() {
           title: "A book",
           isTerminal: false,
           audioEpoch: 0,
+          initSegmentUrl: "/api/jobs/chunks/init",
+          mimeType: 'audio/mp4; codecs="mp4a.40.2"',
           folderId: null,
           nextJobId: null,
           previousJobId: null,
@@ -29,11 +31,6 @@ function OpenJob() {
           jobDurationSeconds: 0,
         },
       ],
-      source: {
-        initSegmentUrl: null,
-        mimeType: 'audio/mp4; codecs="mp4a.40.2"',
-        audioEpoch: 0,
-      },
     });
   }, []);
   return <p>reader page</p>;

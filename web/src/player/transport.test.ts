@@ -39,6 +39,8 @@ function chapter(
     title: jobId,
     isTerminal: true,
     audioEpoch: 0,
+    initSegmentUrl: "/api/jobs/chunks/init",
+    mimeType: 'audio/mp4; codecs="mp4a.40.2"',
     folderId: null,
     nextJobId: null,
     previousJobId: null,
@@ -73,11 +75,6 @@ function openStream({
 } = {}) {
   usePlayerStore.getState().setPlaylist({
     chapters,
-    source: {
-      initSegmentUrl: "/init.mp4",
-      mimeType: 'audio/mp4; codecs="mp4a.40.2"',
-      audioEpoch: 0,
-    },
   });
   usePlayerStore.getState().syncOutputs({
     currentTimeSeconds,

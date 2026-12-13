@@ -1,6 +1,31 @@
 import type { Chunk, JobManifest } from "../types/api";
 
 /**
+ * The codec every ReadFlow chunk is packaged with. The server always answers
+ * AAC in fragmented MP4, so a chapter with no manifest yet still has a stream
+ * type to fall back to.
+ */
+export const DEFAULT_STREAM_MIME = 'audio/mp4; codecs="mp4a.40.2"';
+
+/**
+ * Where a chapter's media comes from: the job's init segment (the codec
+ * header) and the mime type it is packaged as.
+ *
+ * It lives on the chapter, not in one frozen copy per stream, because it is
+ * **not known when a chapter is first opened**: a job that has not rendered a
+ * chunk yet has no init segment, and the URL only appears when the first chunk
+ * is packaged. A copy taken at open time would stay `null` forever and the
+ * stream would never prime — a listener starting a live job sat on "Loading
+ * audio…" even after the awaited chunk arrived. `buildPlaylistManifest`
+ * therefore derives the stream's source from the origin chapter on every
+ * rebuild.
+ */
+export interface ChapterSource {
+  initSegmentUrl: string | null;
+  mimeType: string;
+}
+
+/**
  * The player streams a **playlist of chapters as one continuous media stream**.
  *
  * A chapter boundary is where playback used to stop being continuous: it tore
@@ -22,6 +47,9 @@ export interface PlaylistChapter {
   /** Terminal jobs are fully rendered: their audio will not grow. */
   isTerminal: boolean;
   audioEpoch: number;
+  /** The job's init segment, or `null` while no chunk has been packaged yet. */
+  initSegmentUrl: string | null;
+  mimeType: string;
   folderId: string | null;
   nextJobId: string | null;
   previousJobId: string | null;
@@ -70,6 +98,8 @@ export function createChapter(input: {
     nextJobId: string | null;
     previousJobId: string | null;
   };
+  /** The job's media source, as the manifest reports it right now. */
+  source: ChapterSource;
   /** The stream contribution, from `audioStartSeconds`. */
   chunks: Chunk[];
   /** The job's whole timeline. Defaults to the contribution (a fresh chapter). */
@@ -82,6 +112,8 @@ export function createChapter(input: {
     title: input.job.title,
     isTerminal: input.job.isTerminal,
     audioEpoch: input.job.audioEpoch,
+    initSegmentUrl: input.source.initSegmentUrl,
+    mimeType: input.source.mimeType,
     folderId: input.job.folderId,
     nextJobId: input.job.nextJobId,
     previousJobId: input.job.previousJobId,
@@ -166,13 +198,17 @@ export function jobSecondsForStreamSeconds(
  * `start_seconds` is cumulative in stream seconds for the same reason — in
  * sequence mode the segments are laid out back-to-back, so a gap in the
  * chapter's own timeline must not leave a hole here.
+ *
+ * The stream's source is the **origin chapter's** (the first one): the element
+ * is opened with that job's init segment, and later chapters only append media
+ * segments to it. Reading it from the chapter (instead of a copy taken when the
+ * playlist was created) is what lets a live job's init segment appear mid-wait.
  */
 export function buildPlaylistManifest(
   chapters: PlaylistChapter[],
-  initSegmentUrl: string | null,
-  audioEpoch: number,
 ): JobManifest | null {
-  if (chapters.length === 0) return null;
+  const origin = chapters[0];
+  if (!origin) return null;
   const chunks: Chunk[] = [];
   let offset = 0;
   for (const chapter of chapters) {
@@ -187,9 +223,9 @@ export function buildPlaylistManifest(
     }
   }
   return {
-    mime_type: 'audio/mp4; codecs="mp4a.40.2"',
-    init_segment_url: initSegmentUrl,
+    mime_type: origin.mimeType,
+    init_segment_url: origin.initSegmentUrl,
     chunks,
-    audio_epoch: audioEpoch,
+    audio_epoch: origin.audioEpoch,
   };
 }

@@ -3334,3 +3334,174 @@ test("starts a job at the top of the page", async () => {
     behavior: "auto",
   });
 });
+/** A written chunk payload for a live job's next render. */
+function buildLiveChunk(index: number): Chunk {
+  return {
+    index,
+    status: "written",
+    duration_seconds: 4,
+    start_seconds: index * 4,
+    plan_version: 1,
+    version: 0,
+    voice_id: "suzy",
+    segment_url: `/api/jobs/job-1/chunks/${index}`,
+    peaks_url: `/api/jobs/job-1/chunks/${index}/peaks`,
+    deprecated: false,
+    reprocessing: false,
+    char_start: index * 20,
+    char_end: index * 20 + 19,
+  };
+}
+
+/**
+ * A job that is still being rendered, exactly as the server reports it: the
+ * manifest's `init_segment_url` is **null until the first chunk is packaged**
+ * (`router.get_manifest` asks whether the init file exists on disk).
+ */
+function buildLiveManifest(chunks: Chunk[]) {
+  return {
+    mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+    init_segment_url: chunks.length > 0 ? "/api/jobs/job-1/chunks/init" : null,
+    audio_epoch: 0,
+    chunks,
+  };
+}
+
+/** Wire a live job's endpoints to a caller-owned chunk list. */
+function mockLiveJob(written: Chunk[]) {
+  const media = { bufferedEnd: 0 };
+  Object.defineProperty(HTMLMediaElement.prototype, "buffered", {
+    configurable: true,
+    get() {
+      return {
+        length: media.bufferedEnd > 0 ? 1 : 0,
+        start: () => 0,
+        end: () => media.bufferedEnd,
+      };
+    },
+  });
+
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/jobs/job-1")) {
+      return {
+        ok: true,
+        json: async () => buildReaderJobWithChunks([...written], "rendering"),
+      };
+    }
+    if (url.endsWith("/api/jobs/job-1/manifest")) {
+      return { ok: true, json: async () => buildLiveManifest([...written]) };
+    }
+    if (url.endsWith("/activate")) {
+      return {
+        ok: true,
+        json: async () => buildReaderJobWithChunks([...written], "playing"),
+      };
+    }
+    if (url.endsWith("/playback")) {
+      return {
+        ok: true,
+        json: async () => buildReaderJobWithChunks([...written], "playing"),
+      };
+    }
+    if (url.endsWith("/init")) {
+      media.bufferedEnd = 0.5;
+      return { ok: true, arrayBuffer: async () => new Uint8Array([9]).buffer };
+    }
+    const index = Number(url.split("/").at(-1));
+    if (!Number.isNaN(index)) media.bufferedEnd = (index + 1) * 4;
+    return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+  }) as unknown as typeof fetch;
+
+  return media;
+}
+
+/** Deliver a rendered chunk over the (fake) live socket. */
+function emitChunkReady(written: Chunk[], chunk: Chunk) {
+  written.push(chunk);
+  act(() => {
+    useAppStore.getState().applyEvent({
+      type: "chunk_ready",
+      payload: {
+        job: buildReaderJobWithChunks([...written], "rendering"),
+        chunk,
+        chunk_index: chunk.index,
+        mime_type: 'audio/mp4; codecs="mp4a.40.2"',
+        init_segment_url: "/api/jobs/job-1/chunks/init",
+      },
+    });
+  });
+}
+
+test("starts a live job whose first chunk arrives after play was pressed", async () => {
+  const user = userEvent.setup();
+  seedStore();
+  const written: Chunk[] = [];
+  const media = mockLiveJob(written);
+
+  const { container } = renderReader();
+  await screen.findByText("Reader job");
+  await user.click(screen.getByRole("button", { name: "Play" }));
+  expect(await screen.findByText(/Preparing stream/i)).toBeInTheDocument();
+
+  const audio = readerAudio(container);
+  expect(audio).not.toBeNull();
+  // The press could not start anything: the stream has no init segment yet.
+  const playCalls = vi.mocked(HTMLMediaElement.prototype.play).mock.calls
+    .length;
+
+  emitChunkReady(written, buildLiveChunk(0));
+
+  // The stream must pick up the init segment the chunk brought with it and
+  // append the chunk — leaving the listener on "Loading audio…" forever was the
+  // bug: the source had been frozen as `null` when the job was opened.
+  await waitFor(() => expect(media.bufferedEnd).toBe(4));
+  await waitFor(() =>
+    expect(usePlayerStore.getState().isStreamPrimed).toBe(true),
+  );
+  expect(usePlayerStore.getState().appendedChunksCount).toBe(1);
+  await waitFor(() =>
+    expect(
+      vi.mocked(HTMLMediaElement.prototype.play).mock.calls.length,
+    ).toBeGreaterThan(playCalls),
+  );
+  expect(screen.queryByText(/Preparing stream/i)).not.toBeInTheDocument();
+});
+
+test("resumes playback when the awaited chunk arrives while buffering", async () => {
+  const user = userEvent.setup();
+  seedStore();
+  const written: Chunk[] = [buildLiveChunk(0), buildLiveChunk(1)];
+  const media = mockLiveJob(written);
+
+  const { container } = renderReader();
+  await screen.findByText("Reader job");
+  await user.click(screen.getByRole("button", { name: "Play" }));
+  await waitFor(() =>
+    expect(usePlayerStore.getState().renderedDurationSeconds).toBe(8),
+  );
+
+  const audio = readerAudio(container);
+  act(() => {
+    audio.dispatchEvent(new Event("play"));
+    audio.currentTime = 8;
+    audio.dispatchEvent(new Event("timeupdate"));
+  });
+  expect(await screen.findByText(/Buffering/i)).toBeInTheDocument();
+
+  const playCalls = vi.mocked(HTMLMediaElement.prototype.play).mock.calls
+    .length;
+  emitChunkReady(written, buildLiveChunk(2));
+
+  // The producer caught up: the append is what the player was waiting for, so a
+  // wanted playback has to resume without the listener pressing play again.
+  await waitFor(() => expect(media.bufferedEnd).toBe(12));
+  await waitFor(() =>
+    expect(
+      vi.mocked(HTMLMediaElement.prototype.play).mock.calls.length,
+    ).toBeGreaterThan(playCalls),
+  );
+  await waitFor(() =>
+    expect(screen.queryByText(/Buffering/i)).not.toBeInTheDocument(),
+  );
+});

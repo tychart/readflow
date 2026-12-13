@@ -1267,6 +1267,44 @@ only when the reader showed the ending chapter), and
 `ReaderPage.test.tsx` → “browsing another chapter never interrupts the one that
 is playing”.
 
+### The stream is a playlist, and its source is derived (`player/playlist.ts`)
+
+The store vocabulary above (`openJob`/`setStream`/`setAnchorIndex`) was replaced
+by the playlist model, which is what the code now implements:
+
+- **One continuous stream across chapters.** Opening a chapter *replaces* it
+  (`setPlaylist`), and continuing into the next chapter *appends* to it
+  (`appendChapter`, driven by `player/stream.ts`), so a chapter boundary is a
+  cursor moving across the stream (`setCurrentChapter`) rather than a new
+  playback session. `PlaylistChapter` carries the job's whole timeline
+  (`timelineChunks`), the part of it this stream carries (`chunks`, from
+  `audioStartSeconds`), and **its media source** (`initSegmentUrl` +
+  `mimeType`).
+- **The stream's source is the origin chapter's, derived on every rebuild.**
+  `buildPlaylistManifest(chapters)` reads `chapters[0]`; nothing stores a copy.
+  This is load-bearing: `GET /api/jobs/{id}/manifest` reports
+  `init_segment_url: null` until the job's first chunk has been packaged
+  (`router.get_manifest` checks the file on disk), so a listener who presses
+  play on a brand-new live job opens a chapter with no init segment. A copy
+  frozen at open time stayed `null` forever — the init segment was never
+  fetched, the stream never primed, and the reader sat on “Loading audio…”
+  while the timeline happily showed the awaited chunk arriving.
+- **Both chapter writers refresh the source.** `ReaderPage`'s chapter sync
+  (`createChapter` from its own manifest) and `refreshChapterChunks` (the pump)
+  record the current `init_segment_url`/`mime_type`; an absent URL never erases
+  a known one. `setPlaylist`/`appendChapter`/`syncChapter` are the only writers.
+- **The origin chapter also owns the stream key's `audio_epoch`**, so a full
+  re-render of the chapter the element was opened with rebuilds the stream. A
+  later chapter's epoch change does not (the appended audio is not re-fetched).
+
+Tests: `player/playlist.test.ts` (the origin's source wins; chunk renumbering),
+`player/player-store.test.ts` (source derived from chapters; a source that
+appears after opening is picked up), `player/stream.test.ts` (a manifest that
+only later gains an init segment), `player/load.test.ts` (a job with no init
+segment yet), and `ReaderPage.test.tsx` → “starts a live job whose first chunk
+arrives after play was pressed” (it fails if the source is frozen: the init
+segment is never requested).
+
 ### Chapter transitions (one end signal, one advance)
 
 Advancing to the next chapter was unpredictable — sometimes the start, sometimes
@@ -4063,6 +4101,27 @@ Chapter-transition / player-surface round:
 3. **Anchors carry their offset** (`setAnchorIndex(index, offset)`), and
    `setStream` never patches one, so the seek mapping and the clocks cannot
    drift.
+
+Live-job start round:
+
+1. **A stream's media source is derived from its origin chapter, never copied.**
+   `player-store.ts` used to keep a `streamSource` captured when the playlist was
+   opened. Because `GET /api/jobs/{id}/manifest` reports
+   `init_segment_url: null` until the job's first chunk is packaged, a listener
+   who started a live job before its first render got a permanently source-less
+   stream: the init segment was never fetched, nothing was ever appended, and the
+   reader stayed on “Loading audio…” while the chunk counter and timeline updated
+   normally. `PlaylistChapter` now carries `initSegmentUrl`/`mimeType`, the
+   chapter sync effects refresh them, and `buildPlaylistManifest(chapters)` reads
+   the origin chapter on every rebuild. Pausing and pressing play again could not
+   recover it; only reopening the stream (a jump, or reloading the job) did.
+2. **Verified in a real browser with real AAC/MSE media** (Playwright Chromium
+   and Firefox can decode AAC; the e2e suite still fakes `MediaSource` so it
+   stays codec-independent). Before the fix: `readyState 0`, no
+   `/chunks/init` request, clock frozen. After: the init segment is fetched, the
+   chunk appends and the clock advances. The regression test that runs in CI is
+   the jsdom one, since a real-media browser test would need generated media at
+   test time.
 
 ## Agent Workflow Checklist
 

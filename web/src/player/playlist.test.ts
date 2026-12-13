@@ -39,6 +39,8 @@ function chapter(
     title: jobId,
     isTerminal: true,
     audioEpoch: 0,
+    initSegmentUrl: "/api/jobs/chunks/init",
+    mimeType: 'audio/mp4; codecs="mp4a.40.2"',
     folderId: "folder",
     nextJobId: null,
     previousJobId: null,
@@ -97,9 +99,14 @@ describe("chapter/stream position mapping", () => {
 
 describe("buildPlaylistManifest", () => {
   test("renumbers chunks globally and cumulatively across chapters", () => {
-    const chapters = chainChapters([chapter("a", 2), chapter("b", 2)]);
-    const manifest = buildPlaylistManifest(chapters, "/init.mp4", 3);
+    const chapters = chainChapters([
+      chapter("a", 2, { initSegmentUrl: "/init.mp4", audioEpoch: 3 }),
+      chapter("b", 2, { initSegmentUrl: "/other-init.mp4" }),
+    ]);
+    const manifest = buildPlaylistManifest(chapters);
 
+    // The stream is opened with the *origin* chapter's init segment; later
+    // chapters only append media segments to it.
     expect(manifest?.init_segment_url).toBe("/init.mp4");
     expect(manifest?.audio_epoch).toBe(3);
     // Every chapter has its own chunk 0; the stream must not.
@@ -118,13 +125,11 @@ describe("buildPlaylistManifest", () => {
         ],
       }),
     ]);
-    expect(
-      buildPlaylistManifest(chapters, "/init.mp4", 0)?.chunks,
-    ).toHaveLength(1);
+    expect(buildPlaylistManifest(chapters)?.chunks).toHaveLength(1);
   });
 
   test("has no manifest without chapters", () => {
-    expect(buildPlaylistManifest([], "/init.mp4", 0)).toBeNull();
+    expect(buildPlaylistManifest([])).toBeNull();
   });
 });
 

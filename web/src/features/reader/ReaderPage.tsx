@@ -318,6 +318,14 @@ export function ReaderPage() {
           nextJobId: job.next_job_id ?? null,
           previousJobId: job.previous_job_id ?? null,
         },
+        // The job's media source, as this document's manifest reports it. A
+        // live job opens with no init segment and gains it when the first chunk
+        // is packaged, so this chapter — not a copy taken at open time — has to
+        // carry the current value.
+        source: {
+          initSegmentUrl: manifest.init_segment_url,
+          mimeType: manifest.mime_type,
+        },
         // The chapter's whole timeline, not just its playable run: the player
         // appends only chunks with audio, and the timeline keeps showing the
         // document's gaps and unrendered tail.

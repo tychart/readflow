@@ -31,6 +31,8 @@ function chapter(
     title: jobId,
     isTerminal: true,
     audioEpoch: 0,
+    initSegmentUrl: "/api/jobs/chunks/init",
+    mimeType: 'audio/mp4; codecs="mp4a.40.2"',
     folderId: null,
     nextJobId: null,
     previousJobId: null,
@@ -43,18 +45,12 @@ function chapter(
   };
 }
 
-const source = {
-  initSegmentUrl: "/api/jobs/a/chunks/init",
-  mimeType: 'audio/mp4; codecs="mp4a.40.2"',
-  audioEpoch: 0,
-};
-
 afterEach(() => resetPlayerStore());
 
 describe("playlist store", () => {
   it("derives the current chapter view from the playlist", () => {
     const store = usePlayerStore.getState();
-    store.setPlaylist({ chapters: [chapter("a")], source });
+    store.setPlaylist({ chapters: [chapter("a")] });
 
     const next = usePlayerStore.getState();
     expect(next.job?.id).toBe("a");
@@ -66,14 +62,13 @@ describe("playlist store", () => {
   it("a resumed chapter maps stream seconds onto its own timeline", () => {
     usePlayerStore.getState().setPlaylist({
       chapters: [chapter("a", { audioStartSeconds: 40 })],
-      source,
     });
     expect(usePlayerStore.getState().anchorOffsetSeconds).toBe(40);
   });
 
   it("appending a chapter extends the stream without disturbing the playhead", () => {
     const store = usePlayerStore.getState();
-    store.setPlaylist({ chapters: [chapter("a")], source });
+    store.setPlaylist({ chapters: [chapter("a")] });
     store.syncOutputs({ currentTimeSeconds: 3, isActuallyPlaying: true });
 
     usePlayerStore.getState().appendChapter(chapter("b"));
@@ -87,9 +82,41 @@ describe("playlist store", () => {
     expect(next.durationSeconds).toBe(8);
   });
 
+  it("derives the stream source from the origin chapter", () => {
+    const store = usePlayerStore.getState();
+    store.setPlaylist({
+      chapters: [chapter("a", { initSegmentUrl: "/a/init", audioEpoch: 2 })],
+    });
+    usePlayerStore
+      .getState()
+      .appendChapter(
+        chapter("b", { initSegmentUrl: "/b/init", audioEpoch: 7 }),
+      );
+
+    // The element is opened with the origin's init segment; the appended
+    // chapter only contributes media segments.
+    const manifest = usePlayerStore.getState().manifest;
+    expect(manifest?.init_segment_url).toBe("/a/init");
+    expect(manifest?.audio_epoch).toBe(2);
+  });
+
+  it("picks up an init segment that appears after the chapter was opened", () => {
+    const store = usePlayerStore.getState();
+    store.setPlaylist({ chapters: [chapter("a", { initSegmentUrl: null })] });
+    expect(usePlayerStore.getState().manifest?.init_segment_url).toBeNull();
+
+    usePlayerStore
+      .getState()
+      .syncChapter(chapter("a", { initSegmentUrl: "/a/init" }));
+
+    expect(usePlayerStore.getState().manifest?.init_segment_url).toBe(
+      "/a/init",
+    );
+  });
+
   it("moving the chapter cursor changes the view, not the stream", () => {
     const store = usePlayerStore.getState();
-    store.setPlaylist({ chapters: [chapter("a")], source });
+    store.setPlaylist({ chapters: [chapter("a")] });
     store.appendChapter(chapter("b"));
     const streamBefore = usePlayerStore.getState().manifest;
 
@@ -106,7 +133,6 @@ describe("playlist store", () => {
     const store = usePlayerStore.getState();
     store.setPlaylist({
       chapters: [chapter("a", { nextJobId: null })],
-      source,
     });
     store.appendChapter(chapter("b"));
 
@@ -125,14 +151,14 @@ describe("playlist store", () => {
 
   it("keeps intent expressed before the first chapter arrives", () => {
     usePlayerStore.getState().setPlayIntent(true);
-    usePlayerStore.getState().setPlaylist({ chapters: [chapter("a")], source });
+    usePlayerStore.getState().setPlaylist({ chapters: [chapter("a")] });
     expect(usePlayerStore.getState().playIntent).toBe(true);
   });
 
   it("replacing a playing stream starts paused unless asked to play", () => {
     const store = usePlayerStore.getState();
-    store.setPlaylist({ chapters: [chapter("a")], source, playIntent: true });
-    store.setPlaylist({ chapters: [chapter("b")], source });
+    store.setPlaylist({ chapters: [chapter("a")], playIntent: true });
+    store.setPlaylist({ chapters: [chapter("b")] });
     expect(usePlayerStore.getState().playIntent).toBe(false);
     expect(usePlayerStore.getState().job?.id).toBe("b");
   });
