@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.core.identity import DEFAULT_USER_DISPLAY_NAME, DEFAULT_USER_ID
+from app.core.identity import DEFAULT_USER_DISPLAY_NAME
 from app.core.time import utc_now
 
 
@@ -27,8 +27,10 @@ class User:
     an owner for as long as it exists.
     """
 
-    id: str = DEFAULT_USER_ID
-    username: str = DEFAULT_USER_ID
+    # Both are required: an account states its own id and login handle rather
+    # than inheriting the development account (see app.core.ids).
+    id: str
+    username: str
     display_name: str = DEFAULT_USER_DISPLAY_NAME
     # argon2id encoded hash (see app.auth.passwords). Never logged, never
     # returned by an API.

@@ -54,7 +54,7 @@ async def test_remember_overwrites_the_previous_choice() -> None:
 async def test_preferences_are_per_user() -> None:
     database = MemoryDatabase()
     async with database.transaction() as uow:
-        await uow.users.add(User(id="someone-else", display_name="Someone else"))
+        await uow.users.add(User(id="someone-else", username="other", display_name="Someone else"))
 
     await _service(database).update(model_id="Qwen/Qwen3-TTS-12Hz-1.7B-Base", voice_id="howard")
 
@@ -73,7 +73,7 @@ async def test_skip_steps_are_stored_per_user_and_clamped() -> None:
     assert (await _service(database).get()).skip_back_seconds == 15
     # Another account keeps its own transport.
     async with database.transaction() as uow:
-        await uow.users.add(User(id="other", display_name="Other"))
+        await uow.users.add(User(id="other", username="other-2", display_name="Other"))
     assert (await _service(database, user_id="other").get()).skip_back_seconds == 10
 
     # Out-of-range values are clamped, never stored raw.

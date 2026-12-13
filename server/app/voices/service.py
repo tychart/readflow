@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import uuid4
 
 from app.core.config import Settings
+from app.core.ids import new_id
 from app.core.time import utc_now
 from app.db.models import CustomVoice
 from app.db.protocols import Database
@@ -79,7 +79,7 @@ class VoiceService:
 
         now = utc_now()
         voice = CustomVoice(
-            id=f"custom_{uuid4().hex}",
+            id=f"custom_{new_id()}",
             user_id=self._user_id,
             display_name=name,
             description=clean_description,

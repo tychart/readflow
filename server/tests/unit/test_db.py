@@ -65,7 +65,7 @@ async def test_user_preferences_are_saved_through_the_unit_of_work(database: Dat
 async def test_saving_an_unknown_user_raises(database: Database) -> None:
     with pytest.raises(KeyError):
         async with database.transaction() as uow:
-            await uow.users.save(User(id="never-added"))
+            await uow.users.save(User(id="never-added", username="never-added"))
 
 
 async def test_add_get_list_and_delete_are_user_scoped(database: Database) -> None:

@@ -6,7 +6,6 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from app.core.identity import DEFAULT_USER_ID
 from app.core.time import utc_now
 
 
@@ -136,10 +135,12 @@ class Job:
     source_char_count: int
     model_id: str
     voice_id: str
-    language: str = "English"
     # Owner. Every stored row is user-scoped, and every lookup is
     # `(user_id, id)`, so a foreign id is indistinguishable from a missing one.
-    user_id: str = DEFAULT_USER_ID
+    # No default on purpose: a job states its owner instead of inheriting the
+    # development account.
+    user_id: str
+    language: str = "English"
     # Parent folder, or None for the root library. Grouping is a library
     # concern; the scheduler never reads this.
     folder_id: str | None = None

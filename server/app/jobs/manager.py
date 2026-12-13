@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from uuid import uuid4
 
 from app.chunking.normalize import normalize_source_text
 from app.chunking.planner import ChunkPlan
 from app.core.identity import DEFAULT_USER_ID
+from app.core.ids import new_id
 from app.core.time import utc_now
 from app.db.protocols import Database, UnitOfWork
 from app.jobs.models import (
@@ -206,7 +206,7 @@ class JobManager:
             if folder_id is not None and await uow.folders.get(self._owner, folder_id) is None:
                 raise KeyError(f"Unknown folder '{folder_id}'")
             job = Job(
-                id=str(uuid4()),
+                id=new_id(),
                 title=title or self._derive_title(normalized_text),
                 source_kind=source_kind,
                 source_char_count=len(normalized_text),

@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.core.identity import DEFAULT_USER_ID
 from app.core.time import utc_now
 from app.jobs.models import Job, JobSummary
 
@@ -38,7 +37,7 @@ class Folder:
 
     id: str
     name: str
-    user_id: str = DEFAULT_USER_ID
+    user_id: str
     parent_id: str | None = None
     # Manual order among siblings. Jobs and folders have separate sequences
     # because the UI always renders folders first.

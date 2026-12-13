@@ -519,6 +519,36 @@ One clock, one wire format:
 - the browser renders instants with `web/src/lib/time.ts`
   (`formatDateTime`/`formatAgeSeconds`/`formatAgeSince`) in the viewer's own zone.
 
+### Ids (`server/app/core/ids.py`)
+
+One generator, one format, and the same shape in every table:
+
+- **every persisted id is a UUIDv7 string** (`new_id()` → `str(uuid.uuid7())`): users,
+  sessions, folders, jobs, trash entries and custom voices. Ids are `Text` columns and
+  JSON strings, so v7 costs nothing at the boundary — what it buys is that the leading
+  48 bits are the creation instant in Unix milliseconds, so ids **sort by creation
+  time** and inserts append to the primary-key index instead of scattering across it.
+  That is the whole reason this replaced `uuid4()` in the domain services and
+  `secrets.token_urlsafe(16)` in auth, which were two arbitrary choices that had
+  drifted apart. `tests/unit/test_ids.py` pins version, variant, canonical form,
+  monotonic ordering, the embedded timestamp, and an API round trip.
+- **`User.id` / `User.username` / `Job.user_id` / `Folder.user_id` have no default.**
+  They used to default to `DEFAULT_USER_ID` (`"local"`), which meant a row could be
+  written with the development account as its owner without anyone stating it.
+- **Two exceptions, and nothing may add a third:** the session **token** is a bearer
+  secret, not an identifier, so it stays `secrets.token_urlsafe(32)`; and
+  `DEFAULT_USER_ID = "local"` is the in-memory development seed (`dev.sh --memory`,
+  the test suite), a fixed value on purpose (that is what `local`/`readflow-local-dev`
+  log in as). Service constructors still default `user_id=DEFAULT_USER_ID` because the
+  system scope and the memory tests build them without an account — a *row* must never
+  rely on that.
+- Custom voices keep their kind prefix: `custom_<uuid7>`.
+
+No migration is needed to change the format — the columns are `Text` either way, and
+nothing in the backend or the frontend parses an id (the frontend only ever echoes one
+back). An install that predates the switch keeps working with mixed-format ids; a
+rebuilt database simply starts consistent.
+
 ### Backups, dev modes and deployment
 
 - `scripts/backup.sh` writes `pg_dump -Fc` into `$BACKUP_DIR` (0600, UTC

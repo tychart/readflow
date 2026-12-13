@@ -28,6 +28,7 @@ from app.auth.passwords import (
 )
 from app.auth.throttle import LoginThrottle, RateLimitedError
 from app.core.config import Settings
+from app.core.ids import new_id
 from app.core.time import utc_now
 from app.db.models import Session, User
 from app.db.protocols import Database
@@ -74,7 +75,7 @@ class AuthService:
                 # both win.
                 raise SetupAlreadyCompleteError("Setup has already been completed")
             user = User(
-                id=secrets.token_urlsafe(16),
+                id=new_id(),
                 username=clean_username,
                 display_name=(display_name or username).strip() or clean_username,
                 password_hash=password_hash,
@@ -135,7 +136,7 @@ class AuthService:
         token = secrets.token_urlsafe(32)
         now = utc_now()
         session = Session(
-            id=secrets.token_urlsafe(16),
+            id=new_id(),
             user_id=user.id,
             token_hash=_hash_token(token),
             created_at=now,
@@ -226,7 +227,7 @@ class AuthService:
             if existing is not None:
                 raise AuthError("That username is already taken")
             user = User(
-                id=secrets.token_urlsafe(16),
+                id=new_id(),
                 username=clean_username,
                 display_name=(display_name or username).strip() or clean_username,
                 password_hash=password_hash,

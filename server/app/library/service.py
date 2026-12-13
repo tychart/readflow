@@ -8,9 +8,9 @@ any mutation so a rejected move/reorder leaves the library exactly as it was
 from __future__ import annotations
 
 from dataclasses import dataclass
-from uuid import uuid4
 
 from app.core.identity import DEFAULT_USER_ID
+from app.core.ids import new_id
 from app.core.time import utc_now
 from app.db.protocols import Database, UnitOfWork
 from app.jobs.models import Job, JobSummary
@@ -82,7 +82,7 @@ class LibraryService:
         async with self._db.transaction() as uow:
             await self._require_live_folder(uow, parent_id)
             folder = Folder(
-                id=str(uuid4()),
+                id=new_id(),
                 name=clean_name,
                 user_id=self._user_id,
                 parent_id=parent_id,
@@ -297,7 +297,7 @@ class LibraryService:
                     continue
                 job = job_by_id[job_id]
                 entry = TrashEntry(
-                    id=str(uuid4()),
+                    id=new_id(),
                     user_id=self._user_id,
                     kind=TrashKind.JOB,
                     root_id=job.id,
@@ -320,7 +320,7 @@ class LibraryService:
                     job for job in jobs if job.folder_id in subtree and job.deleted_at is None
                 ]
                 entry = TrashEntry(
-                    id=str(uuid4()),
+                    id=new_id(),
                     user_id=self._user_id,
                     kind=TrashKind.FOLDER,
                     root_id=folder.id,
@@ -381,7 +381,7 @@ class LibraryService:
                 await uow.jobs.save(job)
 
             entry = TrashEntry(
-                id=str(uuid4()),
+                id=new_id(),
                 user_id=self._user_id,
                 kind=TrashKind.FOLDER,
                 root_id=folder.id,
