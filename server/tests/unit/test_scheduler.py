@@ -4,7 +4,6 @@ from time import monotonic, time
 from app.chunking.planner import ChunkPlan
 from app.jobs.models import JobStatus, ModelState
 from app.synthesis.worker import RenderedChunkResult
-from app.telemetry.memory import MemoryStats
 
 
 async def _ranked(services):
@@ -41,39 +40,6 @@ async def test_scheduler_prioritizes_active_listening_jobs_and_writes_media(serv
     assert services.media_store.init_segment_path(active.id).exists()
 
 
-async def test_scheduler_reduces_batch_size_when_memory_is_high(services):
-    job = await services.jobs.create_job(
-        source_text=("alpha beta gamma delta. " * 80).strip(),
-        source_kind="text",
-        model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
-        title="Large batch",
-    )
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.vram_soft_limit_mb = 1
-
-    async def fake_memory_stats():
-        return MemoryStats(
-            device="cuda",
-            vram_total_mb=5000,
-            vram_allocated_mb=4200,
-            vram_reserved_mb=4800,
-            vram_free_mb=200,
-            vram_used_mb=5000 - 200,
-            ram_total_mb=32000,
-            ram_available_mb=16000,
-            ram_used_mb=32000 - 16000,
-            ram_process_mb=4096,
-        )
-
-    services.model_manager.memory_stats = fake_memory_stats
-
-    await services.scheduler.run_once()
-
-    snapshot = services.telemetry.snapshot()
-    assert snapshot["recent_batches"][0]["batch_size"] <= 3
-
-
 async def test_scheduler_batches_one_voice_at_a_time(services):
     first = await services.jobs.create_job(
         source_text="Short first job. " * 12,
@@ -91,21 +57,13 @@ async def test_scheduler_batches_one_voice_at_a_time(services):
     )
     await services.jobs.activate_job(first.id)
     await services.jobs.activate_job(second.id)
-    services.settings.runtime.batch_candidates_small_model = [2, 1]
 
     captured_batches: list[list[str]] = []
 
     async def fake_render_batch(model_id: str, chunks):
         del model_id
         captured_batches.append([chunk.voice_id for chunk in chunks])
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=0,
-                allocated_vram_mb=0,
-            )
-            for chunk in chunks
-        ]
+        return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
     services.worker.render_batch = fake_render_batch
 
@@ -210,13 +168,8 @@ async def test_within_a_job_chunks_stay_in_index_order(services):
     assert [chunk.index for chunk in ranked] == [3, 4, 5]
 
 
-async def test_batch_evenly_splits_across_same_priority_jobs(services):
-    """Fairness is by amount of work, not absolute chunk index.
-
-    A job at chunk 4 and a job at chunk 4 (after writing a different amount)
-    each contribute half the batch, instead of the job with the lower absolute
-    indices getting everything until it catches up.
-    """
+async def test_single_request_selection_preserves_fair_job_order(services):
+    """Fairness is by amount of work, not absolute chunk index."""
     from app.jobs.models import ChunkStatus
 
     first = await _create_job(services, title="older")
@@ -232,19 +185,14 @@ async def test_batch_evenly_splits_across_same_priority_jobs(services):
     for index in range(8):
         await _add_chunk(services, second, f"b{index + 4}")
 
-    services.settings.runtime.batch_candidates_small_model = [4]
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
 
     assert group_key is not None
-    assert len(batch) == 4
-    assert sum(1 for chunk in batch if chunk.job_id == first.id) == 2
-    assert sum(1 for chunk in batch if chunk.job_id == second.id) == 2
-    # Each job's contribution is its next chunks, in index order.
-    for job in (first, second):
-        chosen = [chunk.index for chunk in batch if chunk.job_id == job.id]
-        assert chosen == sorted(chosen)
-        assert chosen == [4, 5]
+    assert len(batch) == 1
+    assert batch[0].index == 4
+    # One request is selected at a time; the next tick reranks both jobs.
+    assert batch[0].job_id in {first.id, second.id}
 
 
 async def test_disjoint_groups_are_ordered_group_major(services):
@@ -444,15 +392,14 @@ async def test_queue_snapshot_marks_next_batch(services):
     job = await _create_job(services, title="snapshot next batch")
     for index in range(3):
         await _add_chunk(services, job, f"next batch chunk {index}")
-    services.settings.runtime.batch_candidates_small_model = [2]
 
     snapshot = await services.scheduler.queue_snapshot()
 
     assert snapshot.next_batch is not None
-    assert snapshot.next_batch.chunk_count == 2
+    assert snapshot.next_batch.chunk_count == 1
     pending = [chunk for chunk in _snapshot_chunks(snapshot) if chunk.is_pending]
-    assert sum(1 for item in pending if item.in_next_batch) == 2
-    assert [item.in_next_batch for item in pending] == [True, True, False]
+    assert sum(1 for item in pending if item.in_next_batch) == 1
+    assert [item.in_next_batch for item in pending] == [True, False, False]
 
 
 async def test_queue_snapshot_queue_depth_matches_manager(services):
@@ -476,14 +423,7 @@ async def test_scheduler_broadcasts_active_batch_at_batch_start(services):
         captured.append(envelope)
 
     async def noop_render(model_id, chunks):
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=0,
-                allocated_vram_mb=0,
-            )
-            for chunk in chunks
-        ]
+        return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
     services.hub.broadcast_to_admins = capture
     services.worker.render_batch = noop_render
@@ -512,24 +452,16 @@ async def test_scheduler_requeues_chunks_dropped_by_partial_batch(services):
     services.settings.runtime.plan_ahead_chunks = 3
     for index in range(3):
         await _add_chunk(services, job, f"chunk number {index}")
-    services.settings.runtime.batch_candidates_small_model = [3]
 
     async def partial_render(model_id, batch):
         del model_id
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=0,
-                allocated_vram_mb=0,
-            )
-            for chunk in batch[:-1]
-        ]
+        return [RenderedChunkResult(duration_seconds=1.0) for chunk in batch[:-1]]
 
     services.worker.render_batch = partial_render
     await services.scheduler.run_once()
 
     statuses = [chunk.status for chunk in (await services.jobs.get_job(job.id)).chunks]
-    assert statuses == [ChunkStatus.WRITTEN, ChunkStatus.WRITTEN, ChunkStatus.PLANNED]
+    assert statuses == [ChunkStatus.PLANNED, ChunkStatus.PLANNED, ChunkStatus.PLANNED]
 
 
 async def test_queue_snapshot_never_calls_provider_memory_stats(services):
@@ -867,7 +799,6 @@ async def test_batch_failure_retries_within_budget_then_skips_chunk(services):
     from app.jobs.models import ChunkStatus
 
     job = await _create_job(services, title="retry budget")
-    services.settings.runtime.batch_candidates_small_model = [1]
     await services.jobs.activate_job(job.id)
 
     async def always_fails(model_id, batch):
@@ -912,7 +843,7 @@ async def test_synthesis_timeout_flags_model_error_and_pauses_dispatch(services)
     assert services.model_manager.last_error is not None
     chunk = (await services.jobs.get_job(job.id)).chunks[0]
     assert chunk.status == ChunkStatus.PLANNED
-    assert chunk.attempts == 1
+    assert chunk.attempts == 0
 
     # The errored provider must not be called again until it is reset.
     dispatched_before = calls["count"]
@@ -936,33 +867,22 @@ async def _long_job(services, *, title: str, voice_id: str = "suzy"):
     )
 
 
-async def test_plan_ahead_lets_one_inactive_job_fill_a_batch(services):
-    """With a batch-sized lookahead, an inactive job can fill a full batch.
-
-    Previously the inactive window was 1 chunk, so every background batch was a
-    batch of one and the GPU idled on undersized batches.
-    """
-    await _long_job(services, title="full batch")
+async def test_plan_ahead_keeps_work_ready_for_serial_requests(services):
+    """Planning stays ahead even though audio.cpp receives one chunk at a time."""
+    job = await _long_job(services, title="serial requests")
     services.settings.runtime.plan_ahead_chunks = 16
-    services.settings.runtime.batch_candidates_small_model = [8]
 
     rendered: dict[str, int] = {}
 
     async def capture(model_id, chunks):
         rendered["count"] = len(chunks)
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=0,
-                allocated_vram_mb=0,
-            )
-            for chunk in chunks
-        ]
+        return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
     services.worker.render_batch = capture  # type: ignore[method-assign]
     await services.scheduler.run_once()
 
-    assert rendered["count"] == 8
+    assert rendered["count"] == 1
+    assert (await services.jobs.get_job(job.id)).pending_chunks >= 1
 
 
 async def test_same_priority_jobs_get_equal_turns(services):
@@ -976,196 +896,11 @@ async def test_same_priority_jobs_get_equal_turns(services):
 
     indices = [chunk.index for chunk in ranked]
     assert indices == [0, 0, 1, 1, 2, 2]
-    # The first batch therefore contains one chunk from each job, not two
-    # chunks from one job.
-    group_key, batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 100, 24000)
+    # Dispatch takes the first fair turn as one audio.cpp request.
+    group_key, batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
     assert group_key is not None
-    assert [chunk.index for chunk in batch[:2]] == [0, 0]
-    assert len({chunk.job_id for chunk in batch[:2]}) == 2
-
-
-def test_batch_size_uses_measured_per_chunk_cost_against_soft_limit(services):
-    """Sizing must use the measured working set, not the sticky reserved pool.
-
-    Regression: a ratio on `memory_reserved` pinned batches at 3 forever after
-    one 8-chunk batch, because the caching allocator never returns its pool.
-    """
-    services.settings.runtime.vram_soft_limit_mb = 9000
-
-    # Before any batch is measured, use the full candidate list.
-    assert services.scheduler._choose_batch_size(8, 2400, 12000) == 8
-
-    # ~670 MB/chunk above a 2400 MB baseline: 8 fits inside 9000 MB.
-    services.scheduler._vram_per_chunk_mb = 670.0
-    assert services.scheduler._choose_batch_size(8, 2400, 12000) == 8
-
-    # A tighter soft limit narrows the batch instead of ratcheting to the floor.
-    services.settings.runtime.vram_soft_limit_mb = 6000
-    assert services.scheduler._choose_batch_size(8, 2400, 12000) == 5
-
-    services.settings.runtime.vram_soft_limit_mb = 3000
-    assert services.scheduler._choose_batch_size(8, 2400, 12000) == 1
-
-    # Already at/over budget -> a single chunk.
-    services.settings.runtime.vram_soft_limit_mb = 9000
-    assert services.scheduler._choose_batch_size(8, 9500, 12000) == 1
-
-    # A 0 soft limit falls back to the physical total and the candidate list.
-    services.scheduler._vram_per_chunk_mb = None
-    services.settings.runtime.vram_soft_limit_mb = 0
-    assert services.scheduler._choose_batch_size(8, 5000, 12000) == 8
-
-
-async def test_scheduler_learns_per_chunk_vram_cost(services):
-    job = await _create_job(services, title="vram learn")
-    await _add_chunk(services, job, "manual chunk")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.batch_candidates_small_model = [2]
-
-    async def fake_memory_stats():
-        return MemoryStats(
-            device="cuda",
-            vram_total_mb=12000,
-            vram_allocated_mb=2400,
-            vram_reserved_mb=8560,
-            vram_free_mb=3440,
-            vram_used_mb=12000 - 3440,
-            ram_total_mb=32000,
-            ram_available_mb=16000,
-            ram_used_mb=32000 - 16000,
-            ram_process_mb=4096,
-        )
-
-    services.model_manager.memory_stats = fake_memory_stats  # type: ignore[method-assign]
-
-    async def render(model_id, batch):
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=3500,
-                allocated_vram_mb=3740,  # baseline 2400 + 2 * 670
-            )
-            for chunk in batch
-        ]
-
-    services.worker.render_batch = render  # type: ignore[method-assign]
-
-    await services.scheduler.run_once()
-
-    assert round(services.scheduler.vram_per_chunk_mb or 0, 1) == 670.0
-
-
-async def test_hard_vram_limit_pauses_dispatch_and_warns_once(services):
-    job = await _create_job(services, title="hard limit")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.vram_hard_limit_mb = 100
-
-    async def over_hard_limit():
-        # ReadFlow's allocated/reserved pool is above the hard limit.
-        return MemoryStats(
-            device="cuda",
-            vram_total_mb=24000,
-            vram_allocated_mb=160,
-            vram_reserved_mb=200,
-            vram_free_mb=23800,
-            vram_used_mb=24000 - 23800,
-            ram_total_mb=32000,
-            ram_available_mb=16000,
-            ram_used_mb=32000 - 16000,
-            ram_process_mb=4096,
-        )
-
-    services.model_manager.memory_stats = over_hard_limit  # type: ignore[method-assign]
-
-    calls = {"count": 0}
-
-    async def should_not_run(model_id, batch):
-        calls["count"] += 1
-        return []
-
-    services.worker.render_batch = should_not_run  # type: ignore[method-assign]
-
-    await services.scheduler.run_once()
-    assert calls["count"] == 0
-    warning = services.scheduler._warning
-    assert warning is not None and "hard limit" in warning.lower()
-
-    # Repeated ticks must not re-record the same warning every 0.2s.
-    await services.scheduler.run_once()
-    warnings = [
-        event
-        for event in services.telemetry.snapshot()["recent_events"]
-        if event["type"] == "scheduler_warning"
-    ]
-    assert len(warnings) == 1
-    # The scheduler is still alive and the queue still holds the work.
-    assert await services.jobs.queue_depth() >= 1
-
-
-async def test_idle_unload_is_skipped_while_work_is_pending(services):
-    from time import monotonic
-
-    from app.jobs.models import ModelState
-
-    job = await _create_job(services, title="keep loaded")
-    await _add_chunk(services, job, "pending work")
-    services.model_manager._state = ModelState.WARM_IDLE
-    services.model_manager._loaded_model_id = "test-model"
-    services.model_manager._last_used_at = monotonic() - 10_000
-    services.settings.runtime.idle_unload_seconds = 1
-
-    await services.model_manager.maybe_unload_idle(has_pending_work=True)
-    assert services.model_manager.state == ModelState.WARM_IDLE
-
-    await services.model_manager.maybe_unload_idle(has_pending_work=False)
-    assert services.model_manager.state == ModelState.UNLOADED
-
-
-async def test_run_once_keeps_model_loaded_while_work_is_pending(services):
-    from time import monotonic
-
-    from app.jobs.models import ModelState
-
-    job = await _create_job(services, title="run once keep loaded")
-    await _add_chunk(services, job, "pending work")
-    services.model_manager._state = ModelState.WARM_IDLE
-    services.model_manager._loaded_model_id = services.settings.runtime.default_model_id
-    services.model_manager._last_used_at = monotonic() - 10_000
-    services.settings.runtime.idle_unload_seconds = 1
-
-    async def noop_render(model_id, batch):
-        return []
-
-    services.worker.render_batch = noop_render  # type: ignore[method-assign]
-
-    await services.scheduler.run_once()
-
-    assert services.model_manager.state == ModelState.WARM_IDLE
-    assert await services.jobs.queue_depth() >= 1
-
-
-async def test_oom_halves_the_batch_until_it_fits(services):
-    """The real fake provider OOMs above 6 chunks / 2400 chars.
-
-    The worker must keep shrinking (not just once) so an 8-chunk batch still
-    renders, and the chunks it dropped must be requeued rather than stuck.
-    """
-    job = await services.jobs.create_job(
-        source_text="A sentence long enough for a chunk. " * 300,
-        source_kind="text",
-        model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
-        title="oom shrink",
-    )
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.plan_ahead_chunks = 16
-    services.settings.runtime.batch_candidates_small_model = [8]
-
-    await services.scheduler.run_once()
-
-    assert 0 < (await services.jobs.get_job(job.id)).total_chunks_completed < 8
-    assert services.telemetry.snapshot()["oom_count"] >= 1
-    assert await services.jobs.queue_depth() >= 1
+    assert [chunk.index for chunk in batch] == [0]
+    assert len({chunk.job_id for chunk in batch}) == 1
 
 
 async def test_filling_listener_outranks_background_work(services):
@@ -1205,7 +940,7 @@ async def test_resident_model_is_held_within_its_window(services):
     _mark_model_resident(services, SMALL_MODEL, batches=1)
 
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
 
     assert group_key is not None
     assert group_key[0] == SMALL_MODEL
@@ -1222,7 +957,7 @@ async def test_resident_model_rotates_after_its_window(services):
     )
 
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
 
     assert group_key is not None
     assert group_key[0] == LARGE_MODEL
@@ -1241,7 +976,7 @@ async def test_urgent_listener_on_another_model_preempts_at_boundary(services):
     )
 
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
 
     assert group_key is not None
     assert group_key[0] == LARGE_MODEL
@@ -1259,7 +994,7 @@ async def test_urgent_listener_waits_until_the_rotation_window(services):
     _mark_model_resident(services, SMALL_MODEL, batches=1)
 
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
 
     assert group_key is not None
     assert group_key[0] == SMALL_MODEL
@@ -1276,7 +1011,7 @@ async def test_resident_urgent_listener_keeps_the_gpu(services):
     _mark_model_resident(services, SMALL_MODEL, batches=1)
 
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
 
     assert group_key is not None
     assert group_key[0] == SMALL_MODEL
@@ -1293,13 +1028,13 @@ async def test_voice_bias_then_rotation(services):
     services.scheduler._batches_on_voice = 1
 
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
     assert group_key is not None
     assert group_key[2] == "suzy"
 
     services.scheduler._batches_on_voice = services.settings.runtime.voice_residency_batches
     ranked, _jobs_by_id = await _ranked(services)
-    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id, 0, 0)
+    group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
     assert group_key is not None
     assert group_key[2] == "howard"
 
@@ -1314,243 +1049,6 @@ def test_residency_snapshot_clears_when_model_is_unloaded(services):
     snapshot = services.scheduler.residency_snapshot()
     assert snapshot["resident_model_id"] is None
     assert snapshot["resident_voice_id"] is None
-
-
-async def test_missing_gpu_counters_pause_dispatch_and_recovery_resumes_it(services, monkeypatch):
-    job = await _create_job(services, title="memory query failure")
-    await services.jobs.activate_job(job.id)
-    snapshot = MemoryStats(
-        device="cuda:0",
-        ram_total_mb=32000,
-        ram_available_mb=16000,
-        ram_used_mb=16000,
-        ram_process_mb=2048,
-    )
-
-    async def memory_stats():
-        return snapshot
-
-    calls = []
-
-    async def render(model_id, batch):
-        calls.append(batch)
-        return []
-
-    monkeypatch.setattr(services.model_manager, "memory_stats", memory_stats)
-    monkeypatch.setattr(services.worker, "render_batch", render)
-
-    await services.scheduler.run_once()
-    assert calls == []
-    assert "GPU memory statistics unavailable" in services.scheduler._warning
-
-    snapshot = snapshot.model_copy(
-        update={
-            "vram_total_mb": 12000,
-            "vram_used_mb": 4000,
-            "vram_free_mb": 8000,
-            "vram_reserved_mb": 2800,
-            "vram_allocated_mb": 2500,
-        }
-    )
-    await services.scheduler.run_once()
-    assert len(calls) == 1
-    assert services.scheduler._warning is None
-
-
-# ── Admission and self-recovery ────────────────────────────────────────
-#
-# Regression coverage for the "GPU full, queue frozen, nothing logged" state:
-# the hard limit was compared against the caching allocator's reserved pool,
-# which only grows, so after one peak batch it read as permanently exceeded.
-# Dispatch paused while `maybe_unload_idle` kept the model (and the pool) alive
-# because work was pending, and nothing ever recovered.
-
-
-class _CaptureSocket:
-    """WebSocket stand-in that records broadcast frames."""
-
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-
-    async def accept(self) -> None:
-        return None
-
-    async def send_text(self, message: str) -> None:
-        self.messages.append(message)
-
-
-def _live_vram_stats(**overrides) -> MemoryStats:
-    """Values copied from a real 12 GB card stuck in that state."""
-    values = {
-        "device": "cuda:0",
-        "vram_total_mb": 11954,
-        "vram_used_mb": 11923,
-        "vram_free_mb": 31,
-        "vram_allocated_mb": 4047,
-        "vram_reserved_mb": 11008,
-        "ram_total_mb": 64054,
-        "ram_available_mb": 52041,
-        "ram_used_mb": 12013,
-        "ram_process_mb": 2719,
-    }
-    values.update(overrides)
-    return MemoryStats(**values)
-
-
-def _returning_stats(stats: MemoryStats):
-    async def memory_stats() -> MemoryStats:
-        return stats
-
-    return memory_stats
-
-
-async def test_reclaimable_allocator_pool_does_not_pause_dispatch(services):
-    """11 GB reserved over a 4 GB working set is free cache, not usage.
-
-    This is the exact live state that froze rendering for hours: 11,008 MiB
-    reserved against an 11,000 MiB hard limit, while only 4,047 MiB was
-    allocated. The scheduler must keep dispatching.
-    """
-    job = await _create_job(services, title="cache above hard limit")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.vram_hard_limit_mb = 11000
-    services.model_manager.memory_stats = _returning_stats(_live_vram_stats())  # type: ignore[method-assign]
-
-    dispatched: list[list] = []
-
-    async def render(model_id, batch):
-        dispatched.append(batch)
-        return []
-
-    services.worker.render_batch = render  # type: ignore[method-assign]
-
-    await services.scheduler.run_once()
-
-    assert dispatched
-    assert services.scheduler._warning is None
-
-
-def test_live_vram_excludes_reclaimable_allocator_cache(services):
-    stats = _live_vram_stats()
-    # Live tensors + whatever the device holds outside the allocator, with the
-    # free pool excluded.
-    assert services.scheduler._live_vram_mb(stats) == 4047 + (11923 - 11008)
-
-
-def test_headroom_counts_free_device_memory_and_reusable_cache(services):
-    stats = _live_vram_stats()
-    assert services.scheduler._vram_headroom_mb(stats) == 31 + (11008 - 4047)
-    missing = stats.model_copy(update={"vram_free_mb": None})
-    assert services.scheduler._vram_headroom_mb(missing) is None
-
-
-def test_batch_size_is_bounded_by_real_headroom(services):
-    services.settings.runtime.vram_soft_limit_mb = 0
-    services.scheduler._vram_per_chunk_mb = 1000.0
-    candidates = services.settings.runtime.batch_candidates_small_model
-    assert max(candidates) == 8
-
-    # 2 GB of headroom at 1 GB/chunk: two chunks, even though eight are queued.
-    assert services.scheduler._choose_batch_size(8, 2000, 12000, vram_headroom_mb=2000) == 2
-    # Unknown headroom must not constrain the batch.
-    assert services.scheduler._choose_batch_size(8, 2000, 12000, vram_headroom_mb=None) == 8
-    # Never refuse to dispatch entirely: one chunk is always worth trying.
-    assert services.scheduler._choose_batch_size(8, 2000, 12000, vram_headroom_mb=10) == 1
-
-
-async def test_dispatch_skips_the_tick_when_the_memory_probe_hangs(services):
-    """An unbounded probe would freeze the whole scheduling loop."""
-    job = await _create_job(services, title="probe hangs")
-    await services.jobs.activate_job(job.id)
-
-    async def hangs() -> MemoryStats:
-        await asyncio.sleep(60)
-        return _live_vram_stats()
-
-    services.model_manager.memory_stats = hangs  # type: ignore[method-assign]
-    services.scheduler.MEMORY_STATS_TIMEOUT = 0.01
-
-    await services.scheduler.run_once()
-
-    assert services.scheduler._warning is not None
-    assert "memory statistics unavailable" in services.scheduler._warning.lower()
-    assert await services.jobs.queue_depth() >= 1
-
-
-async def test_blocked_dispatch_unloads_the_model_after_the_stall_window(services):
-    """The deadlock breaker: give the VRAM back, then let the next tick reload."""
-    job = await _create_job(services, title="stall recovery")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.vram_hard_limit_mb = 100
-    services.settings.runtime.dispatch_stall_seconds = 0.01
-    services.model_manager.memory_stats = _returning_stats(  # type: ignore[method-assign]
-        _live_vram_stats(vram_allocated_mb=4000, vram_reserved_mb=4100, vram_used_mb=5000)
-    )
-    services.model_manager._state = ModelState.WARM_IDLE
-    services.model_manager._loaded_model_id = services.settings.runtime.default_model_id
-
-    unloads: list[bool] = []
-
-    async def fake_unload() -> None:
-        unloads.append(True)
-        services.model_manager._loaded_model_id = None
-        services.model_manager._state = ModelState.UNLOADED
-
-    services.model_manager.unload = fake_unload  # type: ignore[method-assign]
-
-    await services.scheduler.run_once()
-    assert unloads == []
-    assert services.scheduler._blocked_since is not None
-
-    # Pretend the stall window has elapsed; the clock is monotonic-based, so
-    # rewinding it is deterministic where a real sleep would be timing-flaky.
-    services.scheduler._blocked_since = monotonic() - 1.0
-    await services.scheduler.run_once()
-
-    assert unloads == [True]
-    assert services.scheduler._recovery_attempts == 1
-    events = [
-        event
-        for event in services.telemetry.snapshot()["recent_events"]
-        if event["type"] == "scheduler_recovery"
-    ]
-    assert events and events[-1]["payload"]["action"] == "unload_model"
-
-
-async def test_recovery_backs_off_before_trying_again(services):
-    """Unloading and reloading a model is expensive; do not thrash it."""
-    job = await _create_job(services, title="backoff")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.vram_hard_limit_mb = 100
-    services.settings.runtime.dispatch_stall_seconds = 50.0
-    services.model_manager.memory_stats = _returning_stats(  # type: ignore[method-assign]
-        _live_vram_stats(vram_allocated_mb=4000, vram_reserved_mb=4100, vram_used_mb=5000)
-    )
-    services.model_manager._state = ModelState.WARM_IDLE
-    services.model_manager._loaded_model_id = services.settings.runtime.default_model_id
-
-    unloads: list[bool] = []
-
-    async def fake_unload() -> None:
-        unloads.append(True)
-
-    services.model_manager.unload = fake_unload  # type: ignore[method-assign]
-
-    await services.scheduler.run_once()
-    services.scheduler._blocked_since = monotonic() - 50.0
-    await services.scheduler.run_once()
-    assert len(unloads) == 1
-    assert services.scheduler._recovery_attempts == 1
-
-    # The second attempt waits twice as long, measured from the same base.
-    services.scheduler._blocked_since = monotonic() - 60.0
-    await services.scheduler.run_once()
-    assert len(unloads) == 1
-
-    services.scheduler._blocked_since = monotonic() - 100.0
-    await services.scheduler.run_once()
-    assert len(unloads) == 2
-    assert services.scheduler._recovery_attempts == 2
 
 
 async def test_errored_provider_is_reset_automatically(services):
@@ -1584,82 +1082,3 @@ async def test_errored_provider_with_nothing_queued_is_left_alone(services):
     await services.scheduler.run_once()
 
     assert services.model_manager.state == ModelState.ERROR
-
-
-async def test_a_dispatched_batch_clears_the_stall_clock(services):
-    job = await _create_job(services, title="stall clock")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.dispatch_stall_seconds = 50.0
-    services.settings.runtime.vram_hard_limit_mb = 100
-    services.model_manager.memory_stats = _returning_stats(  # type: ignore[method-assign]
-        _live_vram_stats(vram_allocated_mb=4000, vram_reserved_mb=4100, vram_used_mb=5000)
-    )
-
-    await services.scheduler.run_once()
-    assert services.scheduler._blocked_since is not None
-
-    # The blocker clears on its own (e.g. another process exits).
-    services.settings.runtime.vram_hard_limit_mb = 11000
-    await services.scheduler.run_once()
-
-    assert services.scheduler._blocked_since is None
-    assert services.scheduler._recovery_attempts == 0
-
-
-async def test_a_model_that_cannot_load_does_not_burn_chunk_attempts(services):
-    """A full GPU must not mark a whole book failed, three attempts at a time.
-
-    Loading the model raised before any chunk was attempted, so charging the
-    batch an attempt turned one low-VRAM moment into permanent chunk failures
-    across every remaining chunk of the job.
-    """
-    from app.jobs.models import ChunkStatus
-    from app.synthesis.provider import ModelVRAMError
-
-    job = await _create_job(services, title="no vram")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.batch_candidates_small_model = [1]
-
-    async def no_vram(model_id, batch):
-        raise ModelVRAMError("Not enough VRAM to load 'model' on GPU.")
-
-    services.worker.render_batch = no_vram  # type: ignore[method-assign]
-
-    for _ in range(3):
-        await services.scheduler.run_once()
-
-    chunk = (await services.jobs.get_job(job.id)).chunks[0]
-    assert chunk.status == ChunkStatus.PLANNED
-    assert chunk.attempts == 0
-    assert (await services.jobs.get_job(job.id)).status != "rendering"
-    assert services.scheduler._blocked_since is not None
-    assert "not enough vram" in (services.scheduler._warning or "").lower()
-
-
-async def test_a_jittering_warning_records_one_event_per_cause(services):
-    """The live VRAM figure moves by a few MiB every tick.
-
-    Deduplicating the telemetry by the rendered message recorded an event per
-    tick while blocked, which flushed the rest of the admin event log.
-    """
-    job = await _create_job(services, title="jittering warning")
-    await services.jobs.activate_job(job.id)
-    services.settings.runtime.vram_hard_limit_mb = 5000
-    readings = iter(range(5300, 5400))
-
-    async def jittering() -> MemoryStats:
-        used = next(readings, 5399)
-        return _live_vram_stats(vram_allocated_mb=4000, vram_reserved_mb=4100, vram_used_mb=used)
-
-    services.model_manager.memory_stats = jittering  # type: ignore[method-assign]
-
-    for _ in range(5):
-        await services.scheduler.run_once()
-
-    warnings = [
-        event
-        for event in services.telemetry.snapshot()["recent_events"]
-        if event["type"] == "scheduler_warning"
-    ]
-    assert len(warnings) == 1
-    assert "hard limit" in services.scheduler._warning.lower()

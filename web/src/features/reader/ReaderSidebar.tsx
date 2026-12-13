@@ -380,11 +380,15 @@ export function ReaderSidebar({
           onChange={(event) => openVoiceChange(event.target.value)}
           value={job?.voice_id ?? ""}
         >
-          {voices.map((voice) => (
-            <option key={voice.id} value={voice.id}>
-              {voice.display_name}
-            </option>
-          ))}
+          {voices
+            .filter((voice) =>
+              job ? voice.compatible_model_ids.includes(job.model_id) : true,
+            )
+            .map((voice) => (
+              <option key={voice.id} value={voice.id}>
+                {voice.display_name}
+              </option>
+            ))}
         </select>
         <p className="mt-2 text-[11px] leading-snug text-[var(--ink-secondary)]">
           Pending chunks are rebuilt with the new voice. Already-rendered audio

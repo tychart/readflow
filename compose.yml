@@ -3,17 +3,12 @@
 # Pull the published images:
 #   podman compose up -d                    # or: docker compose up -d
 #
-# Build both images from this checkout instead of pulling:
+# Build the CPU-only ReadFlow api/web images from this checkout instead:
 #   podman compose up -d --build
 #
-# Open http://localhost:8080. The api reserves the GPU; the web image is Caddy
-# serving the SPA and reverse-proxying /api + /api/ws to it.
-#
-# Image variant: `latest` is the generic CUDA/SDPA image for Ampere-or-newer
-# GPUs. For the flash-attn build, either pull it:
-#   READFLOW_API_IMAGE=ghcr.io/tychart/readflow-api:latest-flash podman compose up -d
-# or build it locally:
-#   READFLOW_FLASH=1 podman compose up -d --build
+# Open http://localhost:8080. The private audio.cpp service reserves the GPU;
+# the ReadFlow API remains CPU-only, and the web image reverse-proxies /api and
+# /api/ws to it.
 #
 # No GPU? Use compose.cpu.yml. No NVIDIA toolkit/CDI? Fix it with
 #   sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
@@ -50,25 +45,63 @@ services:
       retries: 10
       start_period: 20s
 
+  # Private inference service. It is deliberately not published to the host;
+  # browsers and operators reach only Readflow's authenticated API.
+  audio-cpp:
+    image: ${READFLOW_AUDIO_CPP_IMAGE:-ghcr.io/0xshug0/audio.cpp@sha256:57af55e5b1d8a5e5eec4bedefaf635a506ee900bd3c7f70f6bda50f36831be37}
+    restart: unless-stopped
+    command:
+      - server
+      - --config
+      - /etc/audio-cpp/server.json
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --backend
+      - cuda
+      - --models-root
+      - /models
+      - --idle-unload-ms
+      - "300000"
+      - --max-loaded-models
+      - "1"
+      - --min-free-memory-mb
+      - "512"
+      - --no-ui
+      - --log
+    volumes:
+      - ./deploy/audio-cpp/server.json:/etc/audio-cpp/server.json:ro,Z
+      - ${READFLOW_AUDIO_CPP_MODELS_DIR:-./data/audio-cpp-models}:/models:ro,Z
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
   api:
     image: ${READFLOW_API_IMAGE:-ghcr.io/tychart/readflow-api:latest}
     build:
       context: server
-      target: ${READFLOW_TARGET:-cuda}
-      args:
-        # 1 = bundle the prebuilt flash-attn wheel (target must be cuda).
-        INSTALL_FLASH_ATTN: ${READFLOW_FLASH:-0}
     restart: unless-stopped
     depends_on:
       pg:
         condition: service_healthy
-    # PyTorch's shared-memory transport uses /dev/shm, whose container default
-    # is 64 MB — far too small for model weights. A private 2 GB /dev/shm is the
-    # rootless-friendly replacement for `ipc: host`: no host namespace, no extra
-    # privilege, identical behaviour under Docker and rootless Podman.
-    shm_size: "2gb"
+      audio-cpp:
+        condition: service_healthy
     environment:
-      READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-qwen}
+      READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-audio_cpp}
+      READFLOW_AUDIO_CPP_URL: ${READFLOW_AUDIO_CPP_URL:-http://audio-cpp:8080}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
       # The one setting that selects the Postgres adapter. Derived from the pg
       # service's own credentials and the compose hostname *on purpose*: the
@@ -81,12 +114,7 @@ services:
       READFLOW_ALLOWED_ORIGINS: ${READFLOW_ALLOWED_ORIGINS:-}
       # Rendered audio lives on a volume, not in the container's /tmp.
       READFLOW_MEDIA_DIR: /rendered-audio
-      HF_HOME: /home/readflow/.cache/huggingface
-      # Optional: authenticated / faster Hugging Face downloads.
-      HF_TOKEN: ${HF_TOKEN:-}
     volumes:
-      # Named volume: the model weights download once and survive image updates.
-      - hf-cache:/home/readflow/.cache/huggingface
       # Rendered audio. Kept until the user purges it, so it must outlive the
       # container (a recreate would otherwise lose every rendered chunk).
       - media:/rendered-audio
@@ -104,13 +132,6 @@ services:
       timeout: 5s
       start_period: 90s
       retries: 3
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
 
   web:
     image: ${READFLOW_WEB_IMAGE:-ghcr.io/tychart/readflow-web:latest}
@@ -133,6 +154,5 @@ services:
       retries: 3
 
 volumes:
-  hf-cache:
   media:
   pgdata:

@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import (
 from app.db.models import User
 from app.db.postgres.mapping import ChunkKey
 from app.db.postgres.repositories import (
+    PostgresCustomVoiceRepository,
     PostgresFolderRepository,
     PostgresJobRepository,
     PostgresJobSourceRepository,
@@ -37,6 +38,7 @@ from app.db.postgres.repositories import (
     PostgresUserRepository,
 )
 from app.db.protocols import (
+    CustomVoiceRepository,
     FolderRepository,
     JobRepository,
     JobSourceRepository,
@@ -55,6 +57,7 @@ class PostgresUnitOfWork:
     # satisfies the `UnitOfWork` protocol.
     users: UserRepository
     sessions: SessionRepository
+    voices: CustomVoiceRepository
     folders: FolderRepository
     jobs: JobRepository
     sources: JobSourceRepository
@@ -77,6 +80,7 @@ class PostgresUnitOfWork:
         self._session = self._session_factory()
         self.users = PostgresUserRepository(self._session)
         self.sessions = PostgresSessionRepository(self._session)
+        self.voices = PostgresCustomVoiceRepository(self._session)
         self.folders = PostgresFolderRepository(self._session)
         self.sources = PostgresJobSourceRepository(self._session)
         self.jobs = PostgresJobRepository(

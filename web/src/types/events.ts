@@ -63,13 +63,9 @@ export interface ModelStatePayload {
 export type TelemetrySnapshot = {
   queue_depth: number;
   model_state: string;
-  idle_deadline: number | null;
-  oom_count: number;
   recent_batches: Array<{
     batch_size: number;
     duration_seconds: number;
-    reserved_vram_mb: number;
-    allocated_vram_mb: number;
     at: number;
   }>;
   recent_events: Array<{
@@ -86,8 +82,6 @@ export type AdminMemoryStats = {
   /** Sizes use MiB; null GPU values mean unavailable, not zero usage. */
   vram_total_mb: number | null;
   vram_used_mb: number | null;
-  vram_reserved_mb: number | null;
-  vram_allocated_mb: number | null;
   vram_free_mb: number | null;
   ram_total_mb: number;
   ram_available_mb: number;

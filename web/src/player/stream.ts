@@ -1,3 +1,4 @@
+import { isTerminalStatus } from "../features/reader/chunk-utils";
 import {
   deriveActiveChunks,
   deriveActiveVersionMap,
@@ -76,8 +77,13 @@ export async function ensureStreamAhead(): Promise<void> {
  * Used while a chapter is still being rendered, so a stream that catches up to
  * the producer keeps growing instead of stalling.
  */
-async function refreshChapterChunks(chapter: PlaylistChapter): Promise<void> {
-  const manifest = await api.getManifest(chapter.jobId).catch(() => null);
+export async function refreshChapterChunks(
+  chapter: PlaylistChapter,
+): Promise<void> {
+  const [detail, manifest] = await Promise.all([
+    Promise.resolve(api.getJob(chapter.jobId)).catch(() => null),
+    Promise.resolve(api.getManifest(chapter.jobId)).catch(() => null),
+  ]);
   if (!manifest) return;
   // The listener may have moved on (or the store been reset) while this was in
   // flight; writing then would apply this chapter's chunks to another stream.
@@ -87,16 +93,32 @@ async function refreshChapterChunks(chapter: PlaylistChapter): Promise<void> {
   // be handed the job's earlier chunks, which the element does not contain.
   const anchorIndex = chapter.chunks[0]?.index ?? 0;
   const chunks = writtenRunFromManifest(manifest, anchorIndex);
-  if (chunks.length <= chapter.chunks.length) return;
+  const timelineChunks = activeChunksFromManifest(manifest);
   usePlayerStore.getState().syncChapter({
     ...chapter,
+    title: detail?.title ?? chapter.title,
+    isTerminal: detail ? isTerminalStatus(detail.status) : chapter.isTerminal,
+    audioEpoch: detail?.audio_epoch ?? chapter.audioEpoch,
+    folderId: detail?.folder_id ?? chapter.folderId,
+    nextJobId: detail?.next_job_id ?? chapter.nextJobId,
+    previousJobId: detail?.previous_job_id ?? chapter.previousJobId,
     chunks,
-    timelineChunks: activeChunksFromManifest(manifest),
+    timelineChunks,
     durationSeconds: chunks.reduce(
       (total, chunk) => total + chunk.duration_seconds,
       0,
     ),
+    jobDurationSeconds: timelineChunks.reduce(
+      (total, chunk) => total + chunk.duration_seconds,
+      0,
+    ),
   });
+}
+
+/** Reconcile every loaded chapter after a WebSocket reconnect. */
+export async function refreshLoadedChapters(): Promise<void> {
+  const chapters = [...usePlayerStore.getState().chapters];
+  for (const chapter of chapters) await refreshChapterChunks(chapter);
 }
 
 /** One active take per index, in index order (the chapter's whole timeline). */

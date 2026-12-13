@@ -13,12 +13,12 @@ from app.schemas.api import WsEnvelope
 from app.synthesis.model_manager import ModelManager
 from app.synthesis.provider import (
     RawSynthesisResult,
-    SynthesisOOMError,
     SynthesisProvider,
     SynthesisTimeoutError,
 )
 from app.telemetry.service import TelemetryService
-from app.voices.registry import VoicePrompt, VoiceRegistry
+from app.voices.catalog import VoiceCatalog
+from app.voices.registry import VoicePrompt
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +35,6 @@ class RenderedChunkResult:
     """
 
     duration_seconds: float
-    reserved_vram_mb: int
-    allocated_vram_mb: int
 
 
 class SynthesisWorker:
@@ -46,7 +44,7 @@ class SynthesisWorker:
         provider: SynthesisProvider,
         model_manager: ModelManager,
         media_store: MediaStore,
-        voice_registry: VoiceRegistry,
+        voice_catalog: VoiceCatalog,
         telemetry: TelemetryService,
         hub: WebSocketHub,
     ) -> None:
@@ -54,7 +52,7 @@ class SynthesisWorker:
         self._provider = provider
         self._model_manager = model_manager
         self._media_store = media_store
-        self._voice_registry = voice_registry
+        self._voice_catalog = voice_catalog
         self._telemetry = telemetry
         self._hub = hub
 
@@ -71,13 +69,17 @@ class SynthesisWorker:
     ) -> list[RenderedChunkResult]:
         if not chunks:
             return []
-        await self._ensure_loaded_with_timeout(model_id)
-        prompts = [self._voice_registry.get_prompt(chunk.voice_id) for chunk in chunks]
+        await self._model_manager.ensure_loaded(model_id)
+        prompts_by_id = {
+            voice_id: await self._voice_catalog.prompt_for(voice_id)
+            for voice_id in {chunk.voice_id for chunk in chunks}
+        }
+        prompts = [prompts_by_id[chunk.voice_id] for chunk in chunks]
         start = monotonic()
         self._model_manager.mark_busy()
         await self._broadcast_model_state()
         try:
-            results, chunks = await self._synthesize_with_oom_retry(model_id, chunks, prompts)
+            results = await self._synthesize_with_timeout(model_id, chunks, prompts)
             clipped = [
                 chunk.index
                 for chunk, result in zip(chunks, results, strict=True)
@@ -95,12 +97,9 @@ class SynthesisWorker:
                 self._telemetry.record_event("synthesis_truncated", {"chunk_indices": clipped})
             packaged = await asyncio.to_thread(self._package_chunks, chunks, results)
             duration = monotonic() - start
-            last = packaged[-1] if packaged else None
             self._telemetry.record_batch(
                 batch_size=len(packaged),
                 duration_seconds=duration,
-                reserved_vram_mb=last.reserved_vram_mb if last else 0,
-                allocated_vram_mb=last.allocated_vram_mb if last else 0,
             )
             return packaged
         finally:
@@ -126,51 +125,8 @@ class SynthesisWorker:
             duration_seconds = self._media_store.package_wav_chunk(
                 chunk.job_id, chunk.index, result.wav_bytes, version=chunk.version
             )
-            packaged.append(
-                RenderedChunkResult(
-                    duration_seconds=duration_seconds,
-                    reserved_vram_mb=result.reserved_vram_mb,
-                    allocated_vram_mb=result.allocated_vram_mb,
-                )
-            )
+            packaged.append(RenderedChunkResult(duration_seconds=duration_seconds))
         return packaged
-
-    async def _synthesize_with_oom_retry(
-        self, model_id: str, chunks: list[ChunkRecord], prompts: list[VoicePrompt]
-    ) -> tuple[list[RawSynthesisResult], list[ChunkRecord]]:
-        """Synthesize, halving the batch on OOM until it fits.
-
-        Returns the results together with the (possibly shrunk) chunk list, so
-        the caller knows which chunks were actually rendered and can requeue the
-        rest. A single shrink is not enough now that the default batch can be 8:
-        the OOM threshold can be several chunks below the configured size.
-        """
-        while True:
-            try:
-                results = await self._synthesize_with_timeout(model_id, chunks, prompts)
-                return results, chunks
-            except SynthesisOOMError:
-                self._telemetry.record_oom()
-                if len(chunks) <= 1:
-                    raise
-                size = max(1, len(chunks) // 2)
-                chunks = chunks[:size]
-                prompts = prompts[:size]
-
-    async def _ensure_loaded_with_timeout(self, model_id: str) -> None:
-        """Load the model, bounded by a deadline.
-
-        A hung load otherwise blocks the single worker thread forever and every
-        later tick queues behind it. On timeout the manager is flagged as
-        errored so the scheduler stops dispatching until the provider is reset.
-        """
-        timeout = self._config.model_load_timeout_seconds
-        try:
-            await asyncio.wait_for(self._model_manager.ensure_loaded(model_id), timeout=timeout)
-        except TimeoutError as exc:
-            message = f"Model load timed out after {timeout:.0f}s"
-            self._model_manager.mark_error(message)
-            raise SynthesisTimeoutError(message) from exc
 
     async def _synthesize_with_timeout(
         self, model_id: str, chunks: list[ChunkRecord], prompts: list[VoicePrompt]

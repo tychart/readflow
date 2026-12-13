@@ -53,7 +53,7 @@ jobs:
       # server-ci run fail on `FileNotFoundError: 'ffmpeg'`.
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: uv sync --frozen --group dev --extra cpu
+      - run: uv sync --frozen --group dev
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pyright

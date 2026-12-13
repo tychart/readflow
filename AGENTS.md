@@ -28,15 +28,15 @@ Purpose:
 - single repo
 - custom FastAPI backend
 - custom React + TypeScript + Vite frontend
-- official Qwen3-TTS backend usage
+- audio.cpp HTTP inference using pinned Qwen3-TTS Base GGUF packages
 - optimized for a private single-machine setup
-- one GPU, one loaded model, one synthesis loop, many queued jobs
+- one private audio.cpp service, one in-flight request, many queued jobs
 
 Primary design goal order:
 
 1. audio quality
 2. keep listeners buffered
-3. maintain aggregate throughput through batching
+3. maintain aggregate throughput through fair chunk-level scheduling
 4. keep the system understandable and debuggable
 
 This is **not** designed as a distributed inference platform.
@@ -57,17 +57,18 @@ These came directly from the user and should be preserved unless the user change
 - No multi-worker GPU contention
 - Jobs persist across restart; chunks that were mid-render are requeued at
   startup instead of being lost
-- No user-uploaded voices in v1
+- Private account-owned custom voices require a WAV reference plus exact transcript
 - No automatic transcription in v1
-- No model switching mid-job in v1
+- Four selectable Qwen3-TTS Base packages (0.6B/1.7B × Q8_0/BF16)
 - Deliberately **not** built: 2FA, email reset, OAuth/OIDC, JWT, an ORM, an
   audit log, deleting users (disable instead)
 - Backend owns chunking and scheduling
 - Frontend stays thin and reactive
-- Dynamic batching is core behavior, not a later optimization
+- audio.cpp dispatch is deliberately one chunk/request at a time; no fake batching
 - Browser-native media buffering via `MediaSource`/`SourceBuffer`
-- Built-in server-side voices only
-- VRAM should be releasable after idle timeout
+- Built-in voices are universal; custom voices are account-scoped
+- audio.cpp owns model loading and five-minute idle VRAM release
+- ReadFlow never manages CUDA, local allocator admission, or inference-container restarts
 
 ## User Preferences That Matter to Future Agents
 
@@ -90,29 +91,22 @@ Practical expectation:
 - if you change media/playback/frontend behavior, rerun relevant frontend tests and likely Playwright smoke tests
 - before calling a feature done, the fast suite should be green if possible
 
-### 2. Be careful with `flash-attn`
+### 2. Keep inference inside audio.cpp
 
-The user explicitly warned that `flash-attn` compilation can take nearly an hour on their machine.
+ReadFlow no longer installs or imports Torch, Qwen, CUDA, or FlashAttention. Preserve the
+private HTTP boundary: the application server schedules one chunk request, validates the
+bounded WAV response, and packages it. audio.cpp owns model discovery/loading, CUDA,
+voice-prompt caching, and idle unloading. Never recreate local allocator admission or a
+Python-Qwen fallback in the API.
 
-Do **not** casually change:
+### 3. Preserve the pinned audio.cpp contract
 
-- `flash-attn` version
-- Python/runtime assumptions that trigger rebuilds
-- the server dependency layout in ways that force a reinstall
-
-If changing the Qwen runtime stack is truly necessary, call that out clearly because it can impose a very expensive rebuild.
-
-### 3. Use the official Qwen usage pattern the user already validated
-
-The user provided working reference scripts outside the repo and explicitly asked that the app follow the same usage style rather than a generic or improvised integration.
-
-That means future agents should preserve the current core Qwen call pattern:
-
-- `Qwen3TTSModel.from_pretrained(...)`
-- `create_voice_clone_prompt(ref_audio=..., ref_text=..., x_vector_only_mode=False)`
-- `generate_voice_clone(text=[...], language=..., voice_clone_prompt=[...])`
-
-Do not refactor the provider toward some different wrapper abstraction unless the user asks for that.
+The deployed image is pinned by digest, all four package IDs are locked in
+`deploy/audio-cpp/models.lock`, and `deploy/audio-cpp/install-models.sh` verifies their
+GGUF checksums. Requests use `/v1/audio/speech` with the catalog's remote model ID,
+base64 reference WAV, exact transcript, language, WAV output, and a bounded generation
+budget. Do not replace the image/package pins or change this request shape without real
+synthesis, playback, malformed-response, and idle-unload verification.
 
 ### 4. Privileged commands require an explicit user-run step
 
@@ -165,6 +159,19 @@ delete an *unmerged* experiment without asking first.
 This overrides any general "commit and push" habit (including the `git-commit`
 skill's final `git push` step): in this repo, commit freely and push deliberately.
 
+## audio.cpp migration authority (2026-12-13)
+
+The code and the sections above supersede older historical passages below that describe
+`QwenProvider`, local Torch/CUDA profiles, dynamic multi-chunk synthesis batches, local
+VRAM admission, warm/evict controls, or built-in-only voices. Those passages remain as
+bug history for the surrounding scheduler/player behavior; they are **not** the current
+inference architecture. Current sources of truth are:
+
+- `server/app/synthesis/catalog.py` and `provider.py`
+- `server/app/voices/{catalog,service,store}.py`
+- `deploy/audio-cpp/`, both Compose files, and the audio.cpp Quadlet
+- the root `README.md` and `plans/readflow-audio-cpp-migration-plan.md`
+
 ## Current Architecture Snapshot
 
 ## Repo layout
@@ -205,7 +212,9 @@ repo/
   scripts/
     dev.sh
     backup.sh
-  deploy/quadlet/     # podman units + README (pg/api/web, backup timer)
+  deploy/
+    audio-cpp/        # locked packages, installer, explicit model registry
+    quadlet/          # pg/api/audio.cpp/web units + backup timer
   .github/workflows/ci.yml
   .vscode/settings.json      # Biome as formatter (committed, machine-independent)
   biome.jsonc                # the only JS/TS/JSON/YAML lint + format config
@@ -422,8 +431,8 @@ Rules that are load-bearing:
 
 Three scopes, and they must not blur:
 
-- **System scope** — the scheduler and the worker, one per process. Sees every
-  user's jobs because one GPU serves the machine. `JobManager(database, user_id=None)`;
+- **System scope** — the scheduler and worker, one per process. Sees every
+  user's jobs because one inference queue serves the machine. `JobManager(database, user_id=None)`;
   its `_owner` property raises if a user-scoped operation is attempted there.
 - **User scope** — `UserServices` (jobs, library, progress, preferences), built
   per request by `build_user_services()` and bound to the authenticated user.
@@ -519,17 +528,15 @@ One clock, one wire format:
 
 ### Containers: the invariants that have already been broken once
 
-- **Every runtime stage must be able to migrate.** The `cuda` stage shipped for
-  months without `alembic.ini`, `alembic/`, `docker-entrypoint.sh` or an
-  `ENTRYPOINT`, so the default GPU image (the one `compose.yml` deploys) started
-  uvicorn against an empty schema while the CPU image was fine. The two runtime
-  stages now copy the same files and set the same entrypoint, and
-  `server/tests/unit/test_dockerfile.py` fails if a serving stage drifts (no GPU
-  is needed to check that, which is why it is a unit test).
+- **The runtime image must be able to migrate.** The old CUDA stage once shipped
+  without `alembic.ini`, `alembic/`, `docker-entrypoint.sh` or an `ENTRYPOINT`,
+  so it served against an empty schema. The API now has one CPU-only runtime
+  stage, and `server/tests/unit/test_dockerfile.py` pins the migration
+  entrypoint and verifies that no Torch/CUDA/Flash dependency returned.
 - **Dependencies install before the source is copied.** `uv sync
   --no-install-project` runs on `pyproject.toml`/`uv.lock` alone, then `COPY
-  app/`, then a second `uv sync` installs the project. Torch is gigabytes to
-  extract; putting `COPY app/` first made every Python edit rebuild it.
+  app/`, then a second `uv sync` installs the project, preserving useful layer
+  caching for ordinary Python edits.
 - **`READFLOW_MEDIA_DIR` is mandatory**, so anything that boots the image must
   set it — including `scripts/compose-smoke.sh`, which silently stopped
   starting when the temp-dir fallback was removed. Both compose files and the
@@ -554,8 +561,8 @@ One clock, one wire format:
 - **`Release` is `workflow_dispatch` only** (Actions → Release → patch/minor/major).
   One run: compute the next `vX.Y.Z` from the newest tag, call the reusable `CI`
   workflow (`workflow_call`) so a red commit cannot ship, build and push the
-  four variants tagged `X.Y.Z` / `X.Y` / `vX.Y.Z` / `latest` (+ `-flash` /
-  `-cpu`), then create the annotated tag and the GitHub Release.
+  CPU-only API and web images tagged `X.Y.Z` / `X.Y` / `vX.Y.Z` / `latest`,
+  then create the annotated tag and the GitHub Release.
 - **Tagging and building must stay in the same run.** A tag pushed by
   `GITHUB_TOKEN` does not trigger other workflows, so a "tag, and let the tag
   trigger the build" design would silently publish nothing.
@@ -582,13 +589,13 @@ One clock, one wire format:
   final release step leaves the tag and the images already pushed: finish it
   with `gh release create` rather than dispatching again (the next dispatch
   computes the following version).
-- pull request **and push to main** → builds `web` + the CPU `api` only, with
+- pull request **and push to main** → builds `web` + the CPU-only `api`, with
   `cache-from` but never `cache-to` (a run must not evict the shared cache),
   asserts the image has a migration entrypoint, boots it against a real
   Postgres, and checks `alembic_version` is populated. Running it on main too is
   what catches a Dockerfile/lockfile/entrypoint break on the commit that caused
-  it, instead of at the next release. The CUDA variants are deliberately not
-  built here: the multi-GB torch layers would dominate every run.
+  it, instead of at the next release. The pinned audio.cpp image is managed as
+  a separate deployment dependency rather than rebuilt by ReadFlow CI.
 
 Rootless rules (compose and quadlet are kept in lockstep, and both were verified
 under rootless Podman 6): use `shm_size`/`ShmSize` instead of `ipc: host` (a
@@ -607,9 +614,9 @@ Two `.env`-sharing footguns are fixed and must stay fixed:
   `${DATABASE_URL:-…}`, so a repo `.env` written for `dev.sh` (loopback) made the
   container dial itself and crash-loop on `127.0.0.1:5432` while `pg` sat
   healthy. `dev.sh` still reads the loopback `DATABASE_URL`.
-- **`compose.cpu.yml` has its own `READFLOW_CPU_API_IMAGE`.** Sharing
-  `READFLOW_API_IMAGE` with the GPU stack meant the CPU compose file ran the
-  CUDA image (no `--device`, no driver) on a `.env` written for `compose.yml`.
+- **Both Compose stacks use the same CPU-only `READFLOW_API_IMAGE`.** The only
+  GPU/CPU distinction is the separately pinned audio.cpp image and backend;
+  ReadFlow's API image never contains an inference runtime.
 
 ### Library domain (`server/app/library`)
 
@@ -2012,49 +2019,47 @@ stopped producing for good. The reader now distinguishes "slow" from "stopped":
   the banner's Retry is the manual nudge, and Admin → **Reset provider** remains
   the manual escape hatch for a provider that keeps failing.
 
-### GPU residency guidance (jobs page + reader)
+### Scheduler affinity guidance (jobs page + reader)
 
-`GET /api/status` (public, `RuntimeStatusResponse`) exposes what the scheduler is
-committed to: `resident_model_id`, `resident_voice_id`, and the two residency
-windows. The store keeps it fresh from the `scheduler_state` WebSocket tick
-(`runtimeStatus`, updated even without admin state) and `useRuntimeStatus()`
-fetches it once on mount.
+`GET /api/status` (`RuntimeStatusResponse`) exposes the scheduler's current
+model/voice affinity plus the bounded affinity windows. These are dispatch hints,
+not observations of audio.cpp load state. The store keeps the status fresh from
+the `scheduler_state` WebSocket tick and `useRuntimeStatus()` fetches it once on
+mount.
 
-- `JobCreateForm` defaults the voice/model to the user's remembered choice (see
-  "Remembered create-job defaults" below), then the resident ones, and shows an
-  inline notice when they differ from what is loaded: a warn note for a
-  different model (full GPU reload, waits for rotation) and a mild note for a
-  voice-only change. Submitting a different model opens `ConfirmDialog` (with a
-  remembered "don't warn again"); a voice-only change never blocks.
-- `ReaderPage` shows a proactive "Waiting for the GPU: currently rendering
-  <model> · <voice>" note (and suppresses the stall banner) while the job's
-  model is not resident and it still has unwritten chunks.
+- `JobCreateForm` defaults to the user's remembered choice, then the scheduler
+  affinity hint, then the application default. It filters every voice by model
+  compatibility and never claims a remote package is loaded.
+- `ReaderPage` can explain that a different package's requests currently have
+  affinity while the viewed job has unwritten chunks. The message is about
+  scheduler order, not remote GPU state.
+- A custom voice ID is private. `/api/status` returns the current voice hint only
+  when it is built in or owned by the requesting account.
 
-Do not re-derive the resident model in the frontend; it comes from the scheduler.
+Do not re-derive affinity in the frontend and do not rename it to remote
+"residency" in user-facing copy. audio.cpp alone knows what is loaded.
 
 ### Remembered create-job defaults (`/api/preferences`)
 
 The model/voice a user picks in the create-job form is remembered per user and
-becomes the form's default. It is profile data, not job or GPU state:
+becomes the form's default. It is profile data, not job or inference state:
 `User.preferred_model_id` / `.preferred_voice_id` in `app/db/models.py`, read
 and written by `app/users/preferences.py` (`UserPreferencesService`, one
 transaction per call, `uow.users.save`), exposed as `GET`/`PUT /api/preferences`
 and consumed by `hooks/useUserPreferences.ts`.
 
-- The form's default order is **remembered choice → resident (GPU) model/voice →
-  app default**. The remembered choice wins over residency deliberately: a model
-  the user picked for their own jobs must not be silently replaced by whatever
-  happens to be loaded. The residency notice/confirm still explains that a
-  different model waits for a rotation.
+- The form's default order is **remembered choice → scheduler affinity hint →
+  app default**. The remembered choice wins deliberately: a model the user picked
+  for their own jobs must not be silently replaced by current queue activity.
 - The form writes on a **select change** (that is literally "what I picked
   last"), not on job creation, so a selection survives even if the job is never
   submitted. The write is best-effort and never blocks submitting; unknown ids
   are rejected (`400` unknown model, `404` unknown voice) and store nothing.
 - `useUserPreferences` fetches on each form mount instead of caching in the app
   store: the form lives in a dialog and another tab may have changed it.
-- `null` fields mean "never chosen", which is why the form falls back to the
-  resident choice instead of a hardcoded default. Do not write the resident
-  choice on the user's behalf — only an explicit selection is remembered.
+- `null` fields mean "never chosen", which is why the form may fall back to the
+  affinity hint. Do not write that hint on the user's behalf — only an explicit
+  selection is remembered.
 
 ### Missing job ids redirect home (and stale jobs are revalidated)
 
@@ -2092,9 +2097,9 @@ Do not collapse the retry back into the job-loaded polling condition, and do not
 replace it with a status check: the whole point is that the first response can
 have no status. Keep the 404-vs-network split intact.
 
-This redirect is only correct because jobs are ephemeral. If/when jobs are
-persisted (roadmap), a stale job URL becomes a real, durable not-found and should
-get an explicit not-found page instead of a silent redirect.
+Jobs are persistent, but a missing or purged ID is still redirected to the
+library. Only a real 404 triggers that redirect; network and server failures stay
+visible and retryable.
 
 ### Reader text rendering (canonical text + upcoming tail)
 
@@ -2131,15 +2136,15 @@ matching Tailwind class strings.
 High-level pipeline:
 
 1. User creates a job from pasted text or `.txt` upload.
-2. `JobManager` stores the source text and job state in memory.
+2. `JobManager` stores canonical source text and job state through the database seam.
 3. `ChunkPlanner` lazily emits startup/safety/steady-state chunks.
 4. `SchedulerService` ranks renderable chunks across all jobs.
-5. `SynthesisWorker` requests a batch for one model/language/voice/length bucket.
-6. `QwenProvider` loads the model if needed and performs batched synthesis.
+5. `SynthesisWorker` resolves the owner-authorized voice prompt and submits one chunk.
+6. `AudioCppProvider` sends one bounded HTTP request and validates the returned WAV.
 7. `MediaStore` packages WAV output into fragmented MP4 AAC segments via `ffmpeg`.
-8. Backend serves a manifest plus init/media segment URLs.
+8. Backend serves authenticated manifest and init/media segment URLs.
 9. Frontend appends segments with `MediaSource`.
-10. WebSocket events keep the jobs page, reader, and admin views live.
+10. WebSocket metadata events trigger authoritative HTTP reconciliation.
 
 ## Job, scheduler, and playback policy
 
@@ -2151,7 +2156,7 @@ Important behavior:
   plan-ahead chunks in `PLANNED`) and `mark_chunk_written` preserves `PAUSED`
   instead of rewriting it to `QUEUED`/`PLAYING`. **Pause is the only intentional
   stop**: by default every other job renders its whole text, and being far
-  ahead of the listener never idles the GPU.
+  ahead of the listener never stops background inference.
 - priority bands: `0` an active listener below `target_buffer_seconds` (60s)
   preempts everything; `1` an active listener between the target and the
   comfortable buffer (`max_prebuffer_seconds`, 300s) \u2014 keeps the listener ahead
@@ -2165,64 +2170,22 @@ Important behavior:
   next chunk), so a job at chunk 500 and one at chunk 10 each contribute their
   next chunk. Within one job, chunks always render in index order — an index is
   never skipped except when a chunk is failed/skipped.
-- a batch splits **evenly across same-priority jobs** that share a
-  `(model, language, voice)` group (round-robin by ordinal), so two books
-  advance together instead of the lagging one being chased to catch up.
-- groups are drained **one at a time** (a batch cannot mix voices/models), in
-  order of their best `(band, submission time)`; `_ordered_for_dispatch` owns
-  this and both dispatch and the admin queue ranking use it.
-- scheduling is buffer-aware
+- dispatch is **one chunk per audio.cpp request**. Do not reintroduce local
+  batching or infer audio.cpp request parallelism from the old Python provider.
+- chunks are grouped by `(model, language, voice)` for request affinity and
+  fairness. `_ordered_for_dispatch` owns both real dispatch order and the Admin
+  queue ranking.
+- scheduling remains buffer-aware.
 - the render-ahead cap is **opt-in and off by default** (`render_ahead_seconds`,
   0 = unlimited). A positive value stops *planning* new chunks for a job once it
-  has that much rendered audio buffered, bounded per job by `Job.render_to_end`
-  (the reader's "Render rest now" action, `POST /api/jobs/{id}/render-to-end`).
-  The plan-ahead window already in flight still finishes, so the cap is soft by
-  up to `plan_ahead_chunks` chunks. Do not reattach the cap to
-  `max_prebuffer_seconds`: that made simply listening stop production.
-- `is_active_listening` **expires** (`active_listener_timeout_seconds`, 60s)
-  without a playback report; `update_playback(is_playing=True)` re-arms it. It
-  used to be sticky until pause/completion, so a closed tab kept a job in the
-  urgent band (and frozen at the cap) forever.
-- batch size is dynamic: it is sized from the **measured marginal allocated VRAM
-  per chunk** (peak allocated minus the idle baseline, from the last completed
-  batch) against the configured VRAM soft limit, and additionally bounded by
-  the **real headroom** (`vram_free + (reserved - allocated)`, `_vram_headroom_mb`)
-  so a batch that cannot fit is not dispatched only to OOM-and-shrink. Do **not**
-  size from `memory_reserved`: the CUDA caching allocator's pool only grows, so
-  one large batch would pin it at its peak and permanently shrink every later
-  batch (`test_batch_size_uses_measured_per_chunk_cost_against_soft_limit` pins
-  this).
-- the configured VRAM hard limit pauses dispatch and raises an Admin warning,
-  and it is measured against **live** VRAM (`_live_vram_mb`): allocated tensors
-  plus what the device holds outside the allocator (CUDA context, other
-  processes). `reserved - allocated` is the allocator's **free pool** and must
-  not count — see "A blocked dispatcher recovers by itself".
-- the planner keeps `plan_ahead_chunks` (default 16) ready per job so a single
-  job can fill the largest batch
-- on OOM, worker records telemetry and halves the batch until it fits (then
-  requeues the chunks it dropped). A batch that could not even **load** the
-  model (`ModelVRAMError` from `render_batch`) does not charge the chunks an
-  attempt: one low-VRAM moment used to mark an entire book failed three chunks
-  at a time. The chunks are requeued untouched and the stall supervisor decides
-  when to try loading again.
-- **model/voice residency**: a model swap is a full weight unload/reload (and
-  clears the voice prompt cache), so the scheduler holds the resident model for
-  `model_residency_batches` (default 10) before rotating to a model with pending
-  work, and keeps serving a resident model that has an urgent (active listener)
-  chunk. At a rotation boundary the model with an active listener wins, else the
-  next model in priority order gets a turn. Voice switches do **not** reload the
-  model, so a voice group is only biased for `voice_residency_batches` (default
-  3) before the next voice group rotates in. `_choose_group_key` owns this; do
-  not collapse it back to "first group wins".
-
-Current batch grouping dimensions:
-
-- `model_id`
-- `language`
-- `voice_id`
-- rough chunk length bucket
-
-That `voice_id` grouping is deliberate. It was added to keep the real Qwen provider aligned with the user's proven benchmark pattern: one voice-clone prompt shape repeated across a batch.
+  has that much rendered audio buffered; `Job.render_to_end` overrides it.
+- `is_active_listening` expires after `active_listener_timeout_seconds` without
+  a playback report, so a closed tab cannot keep urgent priority forever.
+- the planner keeps `plan_ahead_chunks` ready per job, but dispatch still sends
+  exactly one chunk at a time.
+- model and voice counters are **request-affinity hints**, not claims about
+  remote residency. audio.cpp alone owns model loading, eviction, VRAM, and its
+  five-minute idle-unload timer.
 
 ## Long documents and canonical text
 
@@ -2315,88 +2278,31 @@ identical `.txt` upload succeeded. Starlette rewrites its own part-size breach
 into a 400 before the route sees it, so `read_job_form` translates that specific
 message into a 413 that names the configured limit.
 
-## Exact Qwen Integration Contract
+## Exact audio.cpp Integration Contract
 
-This is one of the most important parts of the repo.
+`server/app/synthesis/provider.py` is a deliberately small HTTP adapter. One
+scheduler dispatch becomes one `POST /v1/audio/speech` request containing:
 
-The current implementation in `server/app/synthesis/provider.py` is intentionally shaped around the user's working scripts.
+- the model catalog's stable remote id;
+- one chunk's text and language;
+- one base64 WAV reference plus its exact transcript;
+- `response_format: "wav"`;
+- a bounded `max_tokens` budget derived from the chunk length.
 
-### Model loading
+The adapter streams into a configured byte limit, validates PCM WAV structure and
+metadata, rejects implausibly long output, and accepts the optional
+`X-AudioCPP-RTF` metric. Validation responses never include upstream detail because
+an upstream server could echo the private transcript. Timeouts are ambiguous:
+the worker requeues without charging the chunk's permanent retry budget, and the
+scheduler resets only its local HTTP adapter after backoff.
 
-Current real load path:
+Reference WAV base64 is cached in a small bounded LRU. Do not log request bodies,
+source text, reference audio, or transcripts. Do not probe `/health` and claim a
+model is warm: audio.cpp exclusively owns lazy loading, `max_loaded_models: 1`,
+and the five-minute idle unload configured in `deploy/audio-cpp/server.json`.
 
-- model id: `Qwen/Qwen3-TTS-12Hz-0.6B-Base`
-- `device_map="cuda:0"`
-- `dtype=torch.bfloat16`
-- `attn_implementation`: resolved at load time - `flash_attention_2` when `flash_attn` is installed,
-  otherwise `sdpa` (SDPA fallback for development / non-CUDA machines)
-
-The `attn_implementation` is resolved once via `_resolve_attn_implementation()` which attempts
-an import of `flash_attn`. This makes the provider work without flash-attn on dev machines while
-still using the fastest path in production containers.
-
-### Voice prompt creation
-
-Current prompt build path:
-
-- `model.create_voice_clone_prompt(ref_audio=..., ref_text=..., x_vector_only_mode=False)`
-
-Voice prompts are cached by `voice_id`.
-
-### Batch generation
-
-Current batch generation path:
-
-- `model.generate_voice_clone(text=text_batch, language=language, voice_clone_prompt=prompt_batch, max_new_tokens=<budget>)`
-
-The provider intentionally requires:
-
-- all chunks in a batch share one language
-- all chunks in a batch share one voice
-- prompt list shape follows the validated benchmark usage
-
-#### Generation budget (`max_new_tokens`) — load-bearing
-
-Qwen's own default is `max_new_tokens=2048` ≈ 170s of audio **per sequence**, and
-`generate_voice_clone` only returns when the *slowest* sequence stops. One
-sample that never emits EOS (sampling is stochastic: `do_sample=True`) therefore
-held the whole batch — and the single-worker GPU thread — for minutes, produced
-`SynthesisTimeoutError` after 300s, flipped the model to `ERROR`, and left the
-reader spinning. That was the real cause of "rendering sat there for five
-minutes and never produced a chunk".
-
-So `QwenProvider._generation_budget()` derives the cap from the **longest chunk
-in the batch**:
-
-```
-tokens = max(600, chars / estimated_chars_per_second * 12 * synthesis_token_headroom)
-```
-
-- `12` is the codec rate (`CODEC_TOKENS_PER_SECOND`): Qwen3-TTS is 12 Hz.
-- `synthesis_token_headroom` (default 1.4) is the safety margin; observed real
-  chunks land at ~1.05-1.1× the character-based estimate.
-- Small budget also means a small KV cache, which is what made an 8-chunk batch
-  hit CUDA OOM on a 12 GB card.
-
-A chunk that **hits** the budget is detected from the waveform length
-(`_truncated_indices`) and re-asked **alone** with double the budget (capped at
-2048). Only that chunk is re-generated, so the repair costs one short generation
-instead of repeating the batch. Anything still truncated is flagged through
-`RawSynthesisResult.truncated`, and the worker logs a warning plus records a
-`synthesis_truncated` telemetry event — do not drop that signal, it is how a
-clipped chunk becomes visible instead of shipping silently.
-
-If you change this behavior, do it only with clear justification and updated tests.
-
-### Fake provider
-
-The fake provider exists for fast deterministic tests and CI. It also has to behave like
-the real one in one respect: `synthesize_batch` generates its waveform bytes on a worker
-thread (`asyncio.to_thread`) with numpy, not inline. Generating them inline was pure-Python
-CPU work on the event loop (~150 ms per chunk), which stalled HTTP/WebSocket traffic and
-made latency measurements against the fake stack measure the fake, not the app.
-
-Do not remove it unless the user asks. It is a major part of the development/testing story.
+The fake provider remains the deterministic CI/development path. It generates WAV
+bytes off the event loop and obeys the same one-chunk catalog contract.
 
 ## Voice System
 
@@ -2427,27 +2333,24 @@ Important historical note:
 
 Do not reintroduce `male_default` into the public contract.
 
+Account-owned custom voices live in `custom_voices` and store reference WAVs
+under the configured voice root by `(user_id, voice_id)`. Creation requires a
+3–60 second valid PCM WAV, exact transcript, bounded name/description/body, and
+an authenticated request. Every repository read/write is owner-scoped; only the
+scheduler's prompt resolver may use `get_any`. A custom voice cannot be deleted
+while any of its owner's jobs still references it.
+
 ## Model Lifecycle Rules
 
-Implemented via `ModelManager`.
+`ModelManager` tracks only ReadFlow's local adapter activity and error state. It
+validates catalog membership, marks requests busy/idle, and can reset the local
+HTTP client after an ambiguous failure. It does **not** know whether a remote
+model is loaded and exposes no warm/evict operation.
 
-States:
-
-- `unloaded`
-- `loading`
-- `warm_idle`
-- `busy`
-- `evicting`
-
-Important behavior:
-
-- model loads lazily
-- model can be manually warmed
-- model can be manually evicted
-- idle unload timeout defaults to 300 seconds
-- unload clears live model refs and prompt cache, then runs GC and CUDA cache cleanup
-
-This is important because reclaiming VRAM requires dropping live references, not just emptying cache.
+audio.cpp owns the real lifecycle: the checked-in registry enables lazy loading,
+keeps at most one model loaded, and unloads it after five idle minutes. Admin
+settings must never recreate device, VRAM, concurrency, warm/evict, or idle-timeout
+controls in ReadFlow.
 
 ## Media Delivery
 
@@ -2671,9 +2574,10 @@ Shape: `start` (default) · `restart` · `stop` · `status` · `logs` · `test` 
 
 Design rules that are deliberate and easy to break:
 
-- **Provider defaults to `qwen` (real).** `--fake` (or `DEV_PROVIDER=fake`) is the opt-in for
-  fast, GPU-free runs; the env var is exported to the child process explicitly, so an
-  inherited value cannot leak the other way.
+- **Provider defaults to `audio_cpp` (real).** `--fake` (or `DEV_PROVIDER=fake`) is the
+  opt-in for inference-free UI work; the env var is exported to the child process
+  explicitly, so an inherited value cannot leak the other way. `--real` selects the
+  private audio.cpp HTTP provider and expects that service to be running separately.
 - **Ports are hardcoded 8000/5173** and are *not* configurable on purpose: Vite's proxy
   target is compiled against 8000, so an `--api-port` flag would silently desynchronize the
   two halves. A busy port is reported (with `ss`-derived owner pid) and left alone.
@@ -2695,13 +2599,11 @@ Design rules that are deliberate and easy to break:
 - **Never kill by pattern.** Only pids this script recorded are signalled, and each child is
   started with `setsid` so `kill -TERM -<pid>` reaches `uv run` *and* the `uvicorn --reload`
   child. Process groups are why `stop` cannot take out an unrelated dev server.
-- **Python profiles are normal uv state.** `cpu` and `cuda` select their matching locked
-  Torch indexes, while the `flash` extra is the official prebuilt FlashAttention wheel pinned in
-  `pyproject.toml` and `uv.lock`. `make install` runs the portable CPU profile;
-  `make install-cuda` runs `uv sync --group dev --extra cuda --extra flash`.
-  `dev.sh` never changes an existing profile implicitly and launches with `uv run --no-sync`, so a
-  restart cannot modify `site-packages`. There is no manually installed wheel, `uv pip` bypass, or
-  conditional preservation workaround.
+- **The API has one portable uv environment.** `make install` runs `uv sync --group dev`;
+  there are no CPU/CUDA/Flash extras because the API contains no inference runtime.
+  `dev.sh` never syncs implicitly and launches with `uv run --no-sync`, so a restart
+  cannot modify `site-packages`. audio.cpp installation and model packages remain
+  outside this environment.
 - **Signal handling is split.** `startup_signal` (installed before the first child) stops
   everything if the user interrupts during startup; `cleanup` (installed before `follow`)
   also removes the state file. `follow` backgrounds `tail -F` and `wait`s on it, because a
@@ -2790,7 +2692,7 @@ This was not theoretical. It was found by reproducing hangs and tracing live sta
 
 Future agents should preserve this test harness unless there is a very good reason to change it.
 
-## Real end-to-end without the GPU (fake provider)
+## Real end-to-end without inference (fake provider)
 
 The unit and Playwright suites mock the backend. Before calling a reader, queue or admin change
 done, it is worth one pass against a real API. `scripts/dev.sh --fake` is the supported path,
@@ -2803,35 +2705,24 @@ reload / far-seek keep playing, the admin Queue tab fills in, and a completed jo
 yields an `.m4a`. Killing the API mid-reader is the cheapest way to exercise the WebSocket
 reconnect + 404 revalidation path — it should land back on the jobs page.
 
-## Real-model tests
+## Real audio.cpp test
 
-The real-model suite is intentionally small and gated.
-
-It currently validates:
-
-- real provider startup
-- real prompt creation
-- real batched synthesis
-- app-level manifest and segment serving through the real provider path
-
-Important operational note:
-
-- the real-model suite will fail immediately if `torch.cuda.is_available()` is false in the launching shell
-- that failure is expected and correct
-- do not "fix" that by weakening validation unless the user explicitly asks
+`make test-real-model` is intentionally small and gated. It selects the
+`audio_cpp` marker, sends one real reference-conditioned request to the configured
+`READFLOW_AUDIO_CPP_URL`, and validates the returned WAV. The audio.cpp service,
+model registry, locked model package, and built-in voice files must be available.
+ReadFlow itself never checks CUDA or imports Torch. A connection failure means the
+separate inference service is unavailable; it is not evidence that the adapter's
+request contract is wrong.
 
 ### Playback speed verification (real browsers)
 
-`playbackRate` cannot be verified in jsdom (no decoder, no independent media
-clock), and **Playwright's Firefox cannot decode AAC** — it reports
-`MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')` as `true` but
-fails with "Media resource … could not be decoded" because the build ships
-without the codec. So the Firefox e2e project (`bunx playwright test
---browser=firefox` from `web/`) can only cover UI, not audio,
-and an npm-installed `playwright install firefox` is *not* a valid audio
-reference. `--browser=firefox` currently also fails one UI test
-(`reader jumps playback to a chunk from the text`, a click/layout timing issue
-specific to the mocked, non-decodable media), which is why Firefox is not in CI.
+`playbackRate` cannot be verified in jsdom (no decoder and no independent media
+clock). Use a real browser and actual packaged AAC/MSE media. The audio.cpp PoC
+successfully decoded the four-model mixed stream in the then-current Playwright
+Chromium and Firefox builds, so do not repeat the older claim that Playwright
+Firefox categorically cannot decode AAC. Codec support is build-dependent and
+must still be measured in the exact browser used for a report.
 
 The recipe that actually measures playback speed, used to retire the old
 Firefox workarounds:
@@ -2864,9 +2755,9 @@ GitHub Actions currently runs:
 - `Container check` (pull requests and pushes to main: build + boot `web` and
   the CPU `api`, verify migrations against a real Postgres)
 - `Release` (manual dispatch only: compute the next version, run `CI` as a gate,
-  build and push the four images, create the tag and the GitHub Release)
+  build and push the CPU-only API and web images, create the tag and the GitHub Release)
 
-It does **not** run real GPU-backed model tests.
+It does **not** run tests against the separately deployed audio.cpp service.
 
 That is intentional.
 
@@ -2875,8 +2766,8 @@ That is intentional.
 ### Install
 
 ```bash
-make install        # bun install (web) + locked CPU uv profile (server)
-make install-cuda   # supported NVIDIA GPU + locked FlashAttention profile
+make install        # bun install (web) + portable API uv environment (server)
+make install-models # install/check the four locked audio.cpp model packages
 ```
 
 or per half:
@@ -2886,15 +2777,14 @@ cd web
 bun install
 
 cd server
-uv sync --group dev --extra cpu
-# Supported NVIDIA GPU: uv sync --group dev --extra cuda --extra flash
+uv sync --group dev
 ```
 
 ### Run the whole app (the normal path)
 
 ```bash
-scripts/dev.sh              # api + web, real Qwen3-TTS provider
-scripts/dev.sh --fake       # api + web, no model load, no GPU
+scripts/dev.sh              # api + web, private audio.cpp HTTP provider
+scripts/dev.sh --fake       # api + web, deterministic provider; no inference service
 scripts/dev.sh status|logs|restart|stop
 ```
 
@@ -2939,119 +2829,34 @@ Runtime defaults live in:
 
 These are the main things future agents should know before making changes.
 
-### 1. `flash-attn` rebuild cost is huge
+### 1. audio.cpp is the only inference runtime
 
-This was explicitly called out by the user.
+The ReadFlow API has one CPU-only image and one portable uv environment. Do not
+add Torch, Qwen, CUDA, FlashAttention, model files, or a Python inference fallback
+to it. Production publishes two ReadFlow images only:
 
-Do not casually perturb:
+- `ghcr.io/tychart/readflow-api` — CPU-only application server
+- `ghcr.io/tychart/readflow-web` — Caddy serving the SPA and proxying `/api`
 
-- Python version assumptions
-- `flash-attn` pin
-- build dependency configuration
-- Qwen runtime dependency graph
+The separately pinned audio.cpp image owns inference. Its four model packages are
+installed on the host with `make install-models`, verified against
+`deploy/audio-cpp/models.lock`, and registered by `deploy/audio-cpp/server.json`.
+The model directory is mounted read-only and never baked into a ReadFlow image.
 
-**Torch profiles and `flash-attn` are uv-managed optional dependencies.** `cpu` and `cuda`
-select their respective official Torch indexes; `flash` points directly at the official prebuilt
-Linux x86-64 / CPython 3.12 / PyTorch 2.9 / CUDA 12.8 C++11-ABI wheel. `uv.lock` pins every
-profile, and the CPU and CUDA profiles are explicitly incompatible. The QwenProvider falls back
-to SDPA when `flash` is absent, keeping daily development, testing and CI free of CUDA compilation.
+Do not remove or significantly change `server/Dockerfile` without preserving:
 
-Production / GPU installs use one of:
+- build context **`server/`**, not the repo root;
+- dependency layers before `COPY app/`;
+- the migration entrypoint and Alembic files in the single runtime stage;
+- built-in `voices/` and writable `/rendered-audio` for UID 10001;
+- no Torch/CUDA/Flash packages or build targets.
 
-- `make install-cuda` (equivalently,
-  `uv sync --group dev --extra cuda --extra flash`)
-- the published container images (see the container section below)
-
-Four runtime images are published to GHCR, and **only** by the manual `Release`
-workflow:
-
-- `ghcr.io/tychart/readflow-api` — CUDA, PyTorch SDPA (Ampere-or-newer default)
-- `ghcr.io/tychart/readflow-api:<tag>-flash` — CUDA, prebuilt flash-attn
-- `ghcr.io/tychart/readflow-api:<tag>-cpu` — CPU-only torch, no NVIDIA runtime
-- `ghcr.io/tychart/readflow-web` — Caddy serving the built SPA and proxying
-  `/api` + `/api/ws` to the api (same-origin, so the frontend's relative paths
-  keep working with no CORS and no build-time backend URL)
-
-The same run creates the annotated `vX.Y.Z` tag and the GitHub Release with
-`compose.yml`, `compose.cpu.yml` and `readflow.env.example` attached. A push to
-`main` publishes nothing at all. See "Images, releases and rootless Podman".
-
-`compose.yml` at the repo root is the end-user entry point and can both pull and
-**build from the checkout** (`compose up -d --build`), so local development needs
-no wrapper script. `compose.cpu.yml` is the no-GPU stack. `.env` (from
-`.env.example`) selects the image, the local build variant, the port and the
-provider. The `hf-cache` named volume holds the Hugging Face weights; they are
-**never baked into an image**.
-
-**flash-attn is installed from a prebuilt wheel through uv — no compiler, no ~1 h build.**
-That only works because `torch` is pinned to `2.9.0` in `server/pyproject.toml`:
-the CUDA Torch profile selects CUDA 12.8 and flash-attn 2.8.3 publishes the matching
-`cu12torch2.9` C++11-ABI wheel. The direct URL is part of the optional `flash` extra and
-`uv.lock`, so the Dockerfile and native setup use the same dependency definition. Torch 2.11 is
-a CUDA 13 build with no matching wheel; if you bump torch, verify and update the locked wheel
-before shipping `-flash`.
-
-Verified end to end on this machine: the `-flash` image reports
-`torch 2.9.0+cu128`, `cuda_available True`, `flash_attn 2.8.3`, provider
-`attn_implementation == "flash_attention_2"`, and a real job rendered a 13.2 s
-chunk through `/api/jobs` on the GPU.
-
-Do not remove or significantly change `server/Dockerfile` without understanding:
-
-- the build context is **`server/`**, not the repo root (`COPY pyproject.toml`,
-  `app/`, `voices/` are relative to it). An earlier revision passed the repo root
-  while the COPY paths assumed `server/`, so the build always failed at the first
-  `COPY`.
-- it is **multi-target**: `--target cuda` (last stage, so it is the default) and
-  `--target cpu`; flash is `--target cuda --build-arg INSTALL_FLASH_ATTN=1`.
-- the builder and both runtimes are **Ubuntu 24.04 on purpose**. The venv records
-  the interpreter path (`/usr/bin/python3.12`), so a `python:*-slim` builder would
-  produce a venv that is dead in an Ubuntu runtime (and vice versa). Do not change
-  one side without the other.
-- the builder must install `curl` explicitly (the CUDA/Ubuntu bases have none).
-  The uv installer is fetched with `curl | sh`, and the pipeline masks a missing
-  `curl` as success, so `uv` would silently never install.
-- the flash image enables the same `uv sync --extra cuda --extra flash` profiles as a native
-  accelerated install; the CPU image uses `uv sync --extra cpu`. Do not restore an ad-hoc
-  `uv pip install` wheel step or native-build dependency configuration; one lockfile-owned
-  dependency definition is intentional.
-- the runtime installs `libsndfile1` (there is **no** `libsndfile1-2` package on
-  Ubuntu 24.04) and bakes in `server/voices/`, because `VoiceRegistry` fails fast
-  when the voices directory is missing or empty.
-- the app user is **UID 10001**; the CUDA runtime base already uses 1000 for
-  `ubuntu`.
-- `server/.dockerignore` must NOT ignore `voices/`.
-- the `web/Dockerfile` context is **`web/`** and its images must be
-  fully-qualified (`docker.io/oven/bun:...`, `docker.io/library/caddy:...`) or
-  rootless Podman refuses the short name when it cannot prompt.
-
-Fedora 44 ships GCC 15+, which CUDA 12.8 does not support — use the container
-build, not a native install.
-
-**Podman GPU gotcha (verified on this machine).** If `compose up` hangs then fails
-with `crun: cannot stat /usr/lib64/libEGL_nvidia.so.<old-version>`, the host's CDI
-spec is stale after a driver upgrade: `/etc/cdi/nvidia.yaml` still names the old
-driver. Regenerate it:
-
-```bash
-sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
-```
-
-To verify without root, generate to a temp dir and use
-`podman --cdi-spec-dir=/tmp/cdi run --device nvidia.com/gpu=all ...`
-(that is how the GPU path was validated here). `podman-compose` correctly
-forwards the compose `deploy.resources.reservations.devices` block as a CDI
-device request — the crun error proves the request reached the runtime.
-
-### 2. CUDA visibility can differ by shell/session
-
-At one point in this conversation:
-
-- mocked test/lint/typecheck all passed
-- gated real-model tests failed
-- the reason was simply `torch.cuda.is_available()` being `False` in that execution environment
-
-Do not immediately assume the provider code is broken if real-model tests fail. Check CUDA visibility first.
+**Podman GPU gotcha.** If audio.cpp fails with
+`crun: cannot stat /usr/lib64/libEGL_nvidia.so.<old-version>`, the host CDI spec
+is stale after a driver upgrade. Ask the user to regenerate it with the exact
+privileged command documented in the deployment README; never attempt `sudo`
+yourself. A real-inference test failure can also mean the separate audio.cpp
+container or GPU device is unavailable, not that ReadFlow's HTTP adapter is bad.
 
 ### 3. WebSocket and transport ownership matter
 
@@ -3335,15 +3140,13 @@ Reader page:
 
 Admin page:
 
-- three tabs: **Overview** (config knobs, model warm/evict, telemetry, memory),
-  **Queue** (the live synthesis queue inspector) and **Users** (create accounts,
-  toggle admin, reset a password, disable/enable, download a database backup)
-- change runtime knobs
-- warm model
-- evict model
-- inspect queue depth and model state
-- view recent batch telemetry
-- view model lifecycle state
+- three tabs: **Overview** (ReadFlow-owned queue policy, scheduler/provider
+  liveness, telemetry and API-host memory), **Queue** (the live synthesis queue
+  inspector) and **Users** (create accounts, toggle admin, reset a password,
+  disable/enable, download a database backup)
+- inspect queue depth, current request, provider-adapter state and recent events
+- reset ReadFlow's local HTTP adapter after an ambiguous upstream failure
+- never claims to warm/evict remote models or manage audio.cpp memory
 
 ### Admin Queue tab (`web/src/features/admin/QueueInspector.tsx`)
 
@@ -3357,36 +3160,23 @@ scheduler behavior debuggable, not just pretty.
   and `chunks_truncated`. Pending chunks carry the scheduler's own
   `priority_band/label/reason` and `rank`; `is_pending` tells the UI which rows
   the scheduler can still act on. Never re-derive priority in the frontend.
-- Important: the planner keeps `plan_ahead_chunks` chunks ready per job
-  (default 16, Admin-tunable). This must stay at least the largest batch
-  candidate, otherwise no single job can fill a batch and background rendering
-  runs one chunk at a time. Inactive jobs use the same window, so a job nobody
-  is listening to still renders at full batch size once an active listener's
-  buffer is satisfied.
+- The planner keeps `plan_ahead_chunks` chunks ready per schedulable job
+  (default 16, Admin-tunable). This is only a planning window: dispatch is always
+  one chunk/request. It lets the scheduler rerank immediately after each result.
 - Rows are bounded server-side by `QUEUE_SNAPSHOT_CHUNK_LIMIT` (200/job); every
   pending chunk is always kept and the rest of the budget goes to the most
   recent history, with `chunks_truncated` set when history was dropped.
-- The top of the tab also carries `active_batch` (currently `RENDERING` chunks,
-  grouped by `(model_id, language, voice_id)`, `started_at = min(updated_at)`)
-  and `next_batch` (the real next dispatch, from the shared
-  `_select_next_batch` helper). The UI shows a "Rendering now" strip with
-  elapsed time and an "Up next" strip, and marks rows with a "Next" tag.
-- **The strips list the chunks they are made of**, not just a count: each row is
-  a button (job title, `#index`, chunk text) that opens the same detail panel as
-  the lifecycle rows below. The rows are read from the chunk payload the
-  snapshot already carries — `is_rendering` for the active batch, `in_next_batch`
-  for the prediction — and ordered by the scheduler's own `rank`, so the strip
-  can never disagree with the lifecycle table. That only works because
-  `RENDERING` is a pending status, and `_limit_chunks` never drops a pending
-  chunk even when the per-job row budget is exceeded;
-  `test_queue_snapshot_keeps_every_rendering_chunk_beyond_the_row_cap` pins it.
-  Do not introduce a second batch payload for this.
-- **Each strip is a labelled `<section aria-label="Rendering now">`**, so the
-  summary and its rows are one named region for assistive tech (and the specs).
-  The row stacks the job title above the chunk text and truncates both: side by
-  side, the title took its full width and squeezed the text to one character at
-  390px. `e2e/smoke.spec.ts` → "the queue tab lists the chunks of the batch being
-  rendered" pins the rows, the phone-width text width and no page overflow.
+- The compatibility payload fields `active_batch` and `next_batch` each describe
+  exactly one chunk/request. The UI calls them the request rendering now and the
+  request up next; it must not imply native or concurrent batching.
+- Each strip's one chunk row is a button (job title, index, text) that opens the
+  same detail panel as the lifecycle rows below. It is read from the chunk data
+  already in the snapshot, so the summary and lifecycle table cannot disagree.
+  `RENDERING` remains a pending status and `_limit_chunks` never drops pending
+  work.
+- Each strip is a labelled `<section aria-label="Rendering now">`. The row
+  stacks the job title above the chunk text and truncates both so the inspector
+  cannot widen a phone viewport.
 - Selecting a chunk opens a detail panel with its text, priority reason (for
   pending chunks) or rendered duration (for written chunks), metadata, version
   switcher, pause/resume, and chunk reprocess (edit text + voice). All actions
@@ -3396,110 +3186,50 @@ scheduler behavior debuggable, not just pretty.
   both columns) so the table flexes to full width when the panel is closed — do
   not go back to unconstrained `fr` columns, which let the wide table squeeze
   the panel.
-- Live refresh is **push-driven, not polled**: the scheduler broadcasts a
-  lightweight `scheduler_state` tick that includes `active_batch`, and the tab
-  refetches the full queue only when that signature (`queue_depth` + active
-  batch identity) changes. Full chunk text is never sent over the WebSocket.
-  The scheduler emits one `scheduler_state` at batch start (in
-  `_render_next_batch`) in addition to the end-of-tick one, so "rendering now"
-  is observable while the batch is in flight.
-- **`queue_snapshot()` must stay synchronous and provider-free.** It used to
-  `await ModelManager.memory_stats()`, which at the time ran on the synthesis
-  worker thread and therefore queued *behind the in-flight batch*: the
-  endpoint took as long as the whole synthesis (the tab looked empty/stuck), and
-  the `await` yielded the event loop mid-snapshot so chunks mutated between
-  collection and serialization (`queue_depth: 0` next to a `written` chunk). It
-  now builds the whole response in one event-loop turn and sizes the predicted
-  `next_batch` without live VRAM figures (the real dispatch still applies the
-  VRAM downshift in `_render_next_batch`). `test_queue_snapshot_never_calls_provider_memory_stats`
-  and `test_admin_queue_does_not_depend_on_provider_memory_stats` pin this.
+- Live refresh is push-driven: the scheduler broadcasts a lightweight
+  `scheduler_state` tick with the active request summary, and the tab refetches
+  full queue details only when the queue/request signature changes. Chunk text
+  is never sent over that WebSocket event.
+- `queue_snapshot()` stays provider-free. It collects the database snapshots it
+  needs before building the response and never waits for audio.cpp or device
+  telemetry, so an in-flight request cannot stall or split the view.
 
 ### Admin config validation (the knobs that can stall rendering)
 
-`RuntimeConfig` (not the request model) owns the valid ranges, and
-`POST /api/admin/config` validates the **merged** config against it *before* applying
-anything, returning 422 with a field-level message. Two of these values could otherwise
-freeze rendering with no error anywhere:
+`RuntimeConfig` owns valid ranges, and `POST /api/admin/config` validates the
+**merged** config before applying anything. Validation is atomic and the request
+model forbids extra fields, so a typo returns 422 rather than a misleading 200.
+`plan_ahead_chunks = 0` is rejected because it would stop planning entirely.
 
-- `plan_ahead_chunks = 0` → `_needs_more_planning` is never satisfied, so the planner never
-  queues a chunk and the job sits at `queued` with zero chunks forever.
-- a `0` in `batch_candidates_*` → `chunks[:0]` dispatches an empty batch and the scheduler
-  returns early, again with no warning.
-
-An unknown `device` used to be `setattr`-ed onto the live config (bypassing pydantic) and
-handed to the provider; it is now a `Literal["auto", "cpu", "gpu"]`. The request model also
-sets `extra="forbid"`, because the knob names are near-identical (`vram_soft_limit_mb` vs
-`vram_hard_limit_mb`, `target_buffer_seconds` vs `max_prebuffer_seconds`) and a typo used to
-return 200 with nothing changed. Validation is atomic: a payload with one bad field applies
-none of it. `test_admin_config_rejects_values_that_would_stall_rendering`
-(8 cases) and `test_admin_config_update_is_atomic` pin this.
-
-`dispatch_stall_seconds` is the one knob where `0` is legal but *deliberate*: it
-disables automatic stall recovery, leaving a blocked dispatcher to an operator.
-The warning stays in Admin either way, so this is a choice, not a trap.
+The wire schema exposes only ReadFlow-owned queue policy. Device selection,
+model-load timing, request concurrency, VRAM limits, and idle unload belong to
+audio.cpp deployment configuration and are rejected by this endpoint.
 
 ### Admin system-resource readings
 
-`server/app/telemetry/memory.py::MemoryStats` is the single named snapshot used
-by providers, ModelManager, the HTTP response and `memory_stats` socket events.
-Do not restore the old positional tuple or duplicate the HTTP/socket mappings.
+`server/app/telemetry/memory.py::MemoryStats` is the named snapshot shared by
+the HTTP response and `memory_stats` socket event.
 
-- `ram_used_mb` is **system-wide** (`total - available`), excluding reclaimable
-  cache; `ram_process_mb` is the API server's RSS. `ram_available_mb` is not
-  strictly unused memory. Never label RSS as total system usage.
-- `vram_used_mb` / `vram_free_mb` come from `torch.cuda.mem_get_info(0)` and
-  include other processes. CUDA reports **usable capacity**, excluding
-  driver/firmware-reserved memory (e.g. 11954 MiB usable on a physical 12288 MiB
-  GPU). Do not subtract PyTorch's reserve from total to invent device free space.
-- `vram_allocated_mb` and `vram_reserved_mb` remain **PyTorch-only** counters.
-  The reserve includes reusable cache, not CUDA context/non-PyTorch overhead;
-  it is not an exact per-process VRAM figure. Scheduler sizing uses allocated;
-  the hard limit uses **live** VRAM (allocated plus device-in-use outside the
-  allocator), never the reserved pool on its own. See "A blocked dispatcher
-  recovers by itself".
-- Monitoring queries CUDA device 0 even without a GPU-loaded model. The model's
-  lifecycle affects only the device label, never whether GPU totals are shown.
-  Queries run via `asyncio.to_thread`, **not the synthesis executor**, so long
-  batches do not freeze the resource panel. HTTP/live reads have a 2 s deadline
-  (`SchedulerService.MEMORY_STATS_TIMEOUT`); an exceeded deadline is expected
-  when the CUDA query blocks behind an in-flight batch, so `_probe_memory_stats`
-  reports the failure **once per streak** (and the recovery once) instead of
-  dumping a traceback every interval — a real GPU batch used to log one full
-  traceback every 2-3 s. Either way the tick sends `memory: null` to clear stale
-  readings. A GPU query failure keeps valid RAM readings and null GPU fields
-  (not fabricated zeros). Missing GPU allocator readings pause GPU dispatch
-  until readings recover; never treat unknown usage as zero when enforcing
-  scheduler limits.
-- Auto-device selection also uses device-wide free VRAM when deciding whether
-  the GPU has room; `total - memory_allocated()` ignored other applications.
-- `_mb` API fields are binary **MiB**; the UI explicitly formats MiB/GiB.
-- The user requested visual comparison, not just a process number under a system
-  bar: total usage is green, ReadFlow has its own highlighted amber meter, and
-  both bars align and use the same capacity scale with amounts/percentages. Keep
-  these independent rather than inventing an exact additive split: process RSS
-  includes shared/reclaimable pages, and PyTorch reserve excludes GPU overhead.
-- Deployment stays dependency/privilege-free beyond existing psutil/torch.
-  Host RAM comes from the server's OS (Linux VM for Docker Desktop), not the
-  client's computer. A tighter limit visible at the standard namespaced cgroup
-  root (v2, or v1's memory controller) is a separate container/cgroup line, whose
-  usage includes cache. No host PID/proc mount or NVML/nvidia-smi dependency.
-  Fake mode reports actual RAM and null GPU values, not synthetic host usage.
+- `ram_used_mb` is host/namespace memory (`total - available`), excluding
+  reclaimable cache; `ram_process_mb` is the ReadFlow API's RSS.
+- A tighter cgroup limit and its cache-inclusive usage are reported separately.
+  Do not compare cgroup usage to process RSS as if they were additive.
+- `_mb` fields are binary MiB and the UI formats MiB/GiB explicitly.
+- ReadFlow does not inspect audio.cpp's process memory or GPU allocator. Optional
+  VRAM totals remain `null` when the provider cannot observe them; never
+  fabricate zeros or reintroduce PyTorch allocator fields.
+- Host RAM is the server/container host's view, not the browser device. No host
+  PID mount, NVML, `nvidia-smi`, Torch, or elevated privilege is required.
 
-Coverage: `test_memory.py` (RAM/cgroup accounting), provider tests (global vs
-allocator usage, missing/broken CUDA, monitoring while synthesis is occupied,
-auto-device free-space check), ModelManager lifecycle tests, HTTP/socket parity
-and failure tests, AdminPage tests and desktop/phone Playwright resource tests.
+Coverage lives in `test_memory.py`, provider tests, HTTP/socket parity checks,
+Admin component tests and the desktop/phone resource e2e checks.
 
-### Scheduler: partial batches are requeued (do not regress)
+### A request failure requeues only its chunk
 
-The worker handles an OOM by halving the batch and retrying until it fits, then
-returns fewer results than the scheduler dispatched. `_render_next_batch`
-therefore zips
-`batch`/`results` with `strict=False` and calls
-`JobManager.mark_chunk_planned` on the leftovers. Previously a `strict=True`
-zip raised inside `run_once` and could kill the scheduler loop, leaving the
-dropped chunks stuck in `RENDERING`. The queue inspector surfaces this state, so
-keep the requeue behavior intact.
+Dispatch selects one chunk. A transient or ambiguous upstream failure requeues
+that chunk without charging a permanent attempt; a deterministic request/audio
+failure follows the bounded per-chunk retry/failure policy. No local OOM
+shrinking or partial-result batch path exists.
 
 ### Scheduler reliability: it must never die, and must never silently freeze
 
@@ -3514,11 +3244,11 @@ load-bearing behavior that must not be "simplified" away.
   `CalledProcessError`, a provider `RuntimeError`, a voice-prompt miss) escaped
   the while loop and killed the task for the life of the process. Do not move
   the `try/except` inside `run_once`; the whole tick must be covered.
-- **`_render_next_batch` catches every non-cancellation exception** and funnels
-  it through `_handle_batch_failure`. Only `SynthesisOOMError`/`ModelVRAMError`
-  were caught before.
+- **The dispatch path catches every non-cancellation exception.** Permanent
+  request/audio validation errors fail only that chunk; ambiguous transport
+  failures requeue it without consuming the permanent retry budget.
 - **Bounded per-chunk retries.** `ChunkRecord.attempts` counts failures;
-  `_handle_batch_failure` calls `JobManager.mark_chunk_retry` until
+  the failure handler calls `JobManager.mark_chunk_retry` until
   `chunk_max_attempts` (default 3, Admin-tunable), then
   `JobManager.mark_chunk_failed`. A failed chunk does **not** fail the job, so
   the rest of a book keeps rendering with a visible gap. Every terminal/requeue
@@ -3529,77 +3259,35 @@ load-bearing behavior that must not be "simplified" away.
 - **Completion is decided by `Job.has_unfinished_chunks()`**, not
   `versioned_pending_chunks()`. The latter is always empty for ordinary
   (non-reprocessed) jobs, so the old check marked a job `completed` as soon as
-  the planner reached the end of the text — even with a batch still queued.
-  This mattered the moment the plan-ahead window grew past one chunk.
-- **Provider calls have deadlines.** `SynthesisWorker._ensure_loaded_with_timeout`
-  and `_synthesize_with_timeout` wrap the provider in `asyncio.wait_for`
-  (`model_load_timeout_seconds` 900, `synthesis_timeout_seconds` 300,
-  Admin-tunable). On timeout the worker calls `ModelManager.mark_error`, which
-  sets `ModelState.ERROR`; `run_once` then refuses to dispatch into a possibly
-  stuck single worker thread and keeps broadcasting. `mark_idle` explicitly
-  does not clobber `ERROR` — that guard is the circuit breaker.
-- **Recovery is automatic, with manual overrides.** A blocked dispatcher
-  recovers by itself after `dispatch_stall_seconds` (see "A blocked dispatcher
-  recovers by itself" below), which is what makes an unattended long job safe.
-  Admin still exposes **Reset provider** (`POST /api/admin/model/reset` →
-  `ModelManager.reset_provider` → `QwenProvider.reset`), which replaces the
-  single-worker `ThreadPoolExecutor` (`shutdown(wait=False,
-  cancel_futures=True)`, abandoning a thread stuck in native code), drops the
-  model refs, and collects + `empty_cache()`s so the reload it enables can
-  actually fit. Warming the model alone never unstuck a dead loop.
+  the planner reached the end of the text — even with queued chunks remaining.
+- **Synthesis HTTP calls have a deadline.** `_synthesize_with_timeout` wraps the
+  audio.cpp adapter in `asyncio.wait_for` using `synthesis_timeout_seconds`. A
+  timeout is ambiguous, so the worker opens the local circuit breaker and the
+  scheduler does not issue an immediate overlapping request.
+- **Recovery resets only ReadFlow's local HTTP adapter.** The pure backoff policy
+  in `app/scheduler/recovery.py` closes/recreates the client connection after an
+  ambiguous failure. It never restarts audio.cpp, unloads its models, or manages
+  remote VRAM. Admin retains **Reset provider** for the same local recovery.
 - **Liveness is observable.** `/api/admin/state` and the `scheduler_state`
   WebSocket tick carry `running`, `last_tick_at`, `last_error`,
   `consecutive_errors`, plus `model_last_error`. The Admin Overview renders
   them, so a frozen scheduler is visible instead of looking like an idle one.
-- **Admin HTTP paths are bounded too.** `/admin/state` reads `memory_stats()`
-  behind a 2 s `wait_for`, and `/admin/model/warm` uses the load timeout, so a
-  stuck worker thread cannot hang the admin panel.
-- **Nothing on the tick's path waits forever.** The dispatch admission read has
-  the same 2 s deadline (`_dispatch_memory_stats`), `WebSocketHub.broadcast`
-  bounds each send (`BROADCAST_TIMEOUT_SECONDS`, dropping a client that cannot
-  keep up) and delivers concurrently, and both ffmpeg subprocesses carry a
-  timeout (`CHUNK_ENCODE_TIMEOUT_SECONDS`, `EXPORT_TIMEOUT_SECONDS`). Each of
-  those used to be able to block `run_once` indefinitely — a sleeping phone tab
-  on the broadcast path, a wedged encoder on the packaging path — which freezes
-  the loop with nothing logged.
+- **Nothing on the tick's path waits forever.** Resource probes, WebSocket
+  broadcasts, synthesis HTTP, and both ffmpeg subprocesses are bounded. A
+  sleeping client or wedged encoder cannot freeze the scheduling loop.
 
-### A blocked dispatcher recovers by itself
+### An unavailable inference connection recovers safely
 
-`app/scheduler/recovery.py` + `SchedulerService._supervise_dispatch`. The policy
-is pure and unit-tested (`tests/unit/test_recovery.py`); the scheduler only
-tracks `_blocked_since` / `_recovery_attempts`.
-
-- `_dispatch_tick()` returns a `DispatchBlock` when it had work but dispatched
-  nothing: `MEMORY`, `PROVIDER_ERROR`, or `MONITORING`. `None` means a batch ran
-  or there was nothing to do, which resets the stall clock.
-- After `dispatch_stall_seconds` (default 45 s, **0 disables it**), `MEMORY`
-  unloads the model and `PROVIDER_ERROR` resets the provider; each further
-  attempt waits twice as long (capped at ×32), because a reload is tens of
-  seconds of GPU work. Each action is a `scheduler_recovery` telemetry event and
-  is announced on the socket as `model_state`, exactly like the Admin buttons.
-- `MONITORING` never triggers recovery: missing allocator readings are a query
-  blip that clears itself, and unloading cannot help.
-
-The outage this fixes: dispatch was paused because the **reserved** pool
-(11,008 MiB, of which 7 GB was free cache) was compared against the 11,000 MiB
-hard limit, while `maybe_unload_idle` kept the model resident because work was
-pending. The scheduler could neither render nor release memory, every tick
-succeeded, nothing was logged, and the queue sat frozen for hours with the GPU
-at 11.9/11.95 GB. Reproduced and re-verified live on the 12 GB card: with
-reserved 10,266 MiB against a 9,000 MiB limit it keeps rendering; with the limit
-below live usage it unloads after 45 s, reloads, and drains the whole job
-through repeated 90 s/180 s cycles instead of freezing.
-
-Do not "simplify" the hard limit back to `reserved`, and do not remove the
-supervisor because "the idle unload handles it": the crash case is precisely
-one where pending work suppresses the idle unload.
+`app/scheduler/recovery.py` + `SchedulerService._supervise_dispatch` implement a
+pure, unit-tested backoff policy. When an audio.cpp request times out, ReadFlow
+requeues the chunk without charging its retry budget, opens the local circuit
+breaker, and waits before resetting its own HTTP adapter. Repeated attempts use
+exponential backoff capped at ×32. The policy does not restart audio.cpp, manage
+its device, unload models, or infer remote readiness.
 
 `test_run_forever_survives_a_failing_tick`,
 `test_batch_failure_retries_within_budget_then_skips_chunk`,
-`test_synthesis_timeout_flags_model_error_and_pauses_dispatch`,
-`test_job_completes_only_when_every_chunk_is_written`,
-`test_reclaimable_allocator_pool_does_not_pause_dispatch`,
-`test_a_model_that_cannot_load_does_not_burn_chunk_attempts`, and the
+`test_synthesis_timeout_flags_model_error_and_pauses_dispatch`, and the
 `ModelManager` ERROR/`reset_provider` tests pin this.
 
 ## What Was Added During This Conversation
@@ -3625,13 +3313,8 @@ Future agents should know that the following were created or materially changed 
 - `plan_ahead_chunks` (default 16) exposed as a live Admin → Overview knob,
   replacing the old `inactive_job_ahead_chunks=1` window that kept background
   batches at one chunk
-- VRAM `vram_soft_limit_mb` now actually drives batch sizing and
-  `vram_hard_limit_mb` pauses dispatch with an Admin warning (both were dead
-  config before)
-- idle model unload only happens when the queue is empty, so a long job keeps
-  its VRAM while unrendered work remains
-- scheduler partial-batch requeue fix (`mark_chunk_planned`, `zip(strict=False)`)
-  so OOM-retry leftovers are retried instead of stuck in `RENDERING`
+- audio.cpp integration dispatches one chunk per bounded HTTP request; the
+  remote service owns device memory, model lifecycle, and idle unload
 - server-side `.m4a` export for contiguous rendered audio
 - completed-job local-only playback behavior
 - long-document support: `READFLOW_MAX_SOURCE_BYTES` (64 MiB default) replaces
@@ -3987,38 +3670,17 @@ Header-title round:
    too), the card title keeps a `title=` tooltip and gained `data-testid="job-card-title"`,
    and an e2e test pins the no-overflow contract for the jobs list.
 
-Scheduler deadlock round (the "frozen all day with a full GPU" outage):
+Inference-boundary simplification round:
 
-1. **The VRAM hard limit no longer reads the allocator's free pool.**
-   `_live_vram_mb` counts live tensors plus device usage outside the allocator;
-   comparing `reserved` was a permanent false positive once one peak batch grew
-   the pool past the limit (11,008 MiB reserved vs 4,047 MiB live), because the
-   pool never shrinks and pending work suppressed the idle unload. Verified
-   live: rendering continues with reserved 10,266 MiB against a 9,000 MiB limit.
-2. **A blocked dispatcher recovers by itself** (`app/scheduler/recovery.py`,
-   `_supervise_dispatch`): after `dispatch_stall_seconds` (45 s default, 0
-   disables) it unloads the model for a memory block and resets the provider for
-   an errored one, doubling the wait after each attempt. Verified live: with the
-   hard limit forced below live usage it drained a whole job through unload /
-   reload cycles instead of freezing, backoff 45 s → 90 s → 180 s.
-3. **A load failure is not a chunk failure.** `ModelVRAMError` from
-   `render_batch` requeues the batch without charging attempts, so one low-VRAM
-   moment no longer marks an entire book failed three chunks at a time.
-4. **Batch size is bounded by real headroom** (`vram_free + reserved - allocated`)
-   so a batch that cannot fit is not dispatched into an OOM-and-shrink cycle.
-5. **Nothing on the tick's path can wait forever:** the admission memory probe
-   has the 2 s deadline, `WebSocketHub.broadcast` bounds and parallelises each
-   send (a sleeping phone tab could block the tick), and both ffmpeg
-   subprocesses carry timeouts.
-6. **A job can no longer sit in `rendering` with nothing in flight.**
-   `JobManager._settle_status` is the single decision point for requeue/failure
-   transitions; before this a failed or shrunk batch left the status at
-   `rendering` forever.
-7. **The warning dedupe uses a stable cause key**, not the rendered message: the
-   live VRAM figure moves every tick, so the old text comparison recorded a
-   `scheduler_warning` telemetry event per tick and flushed the event log.
-8. `dispatch_stall_seconds` is an Admin knob (Overview) and part of
-   `AdminConfigResponse`/`AdminConfigUpdateRequest`.
+1. ReadFlow no longer performs local VRAM admission, allocator telemetry,
+   dynamic GPU batch sizing, model warm/evict, or idle unload.
+2. Every dispatch is one chunk and one bounded audio.cpp HTTP request.
+3. Ambiguous transport failures requeue without consuming the chunk's permanent
+   retry budget; deterministic request/audio failures fail only that chunk.
+4. Provider recovery resets only ReadFlow's local HTTP client with exponential
+   backoff. audio.cpp remains a separately managed service.
+5. `JobManager._settle_status` remains the single decision point that prevents a
+   failed request from leaving a job stuck in `rendering`.
 
 Chunk-pipeline round (simplify + fix the take bugs):
 
@@ -4244,18 +3906,18 @@ When making changes, use this checklist.
 - then `make typecheck`
 - if playback/media behavior changed, also run `bun run test:e2e` in `web/`
 
-### If you change Qwen/provider/model/runtime logic
+### If you change audio.cpp/provider/model/runtime logic
 
 - rerun provider and scheduler tests immediately
-- rerun mocked server suite
-- if CUDA is available in the current environment, rerun `make test-real-model`
-- be explicit in your summary about whether real-model verification was actually executed
+- rerun the mocked server suite
+- if the pinned audio.cpp service is available, rerun `make test-real-model`
+- verify bounded responses, request timeouts, WAV validation, and sanitized errors
+- be explicit about whether real inference, browser playback, and idle unload were verified
 
 ### If you touch dependency/runtime setup
 
-- be extremely careful with `flash-attn`
-- explain any change that could force a rebuild
-- do not surprise the user with a long compile unless it is necessary
+- keep inference dependencies out of the ReadFlow API environment
+- explain any change to the pinned audio.cpp images or model packages
 - keep the ownership split: bun for JS/TS (`web/bun.lock`), uv for Python (`server/uv.lock`)
 - never add an implicit `uv sync`/`uv run` that prunes an existing venv — `scripts/dev.sh`
   already guards this, and `make install` is the explicit sync path
@@ -4270,9 +3932,9 @@ Likely next steps, unless the user changes direction:
 3. continue hardening reader/player edge cases (the conveyor and phone dock are
    the newest surfaces; gesture feel and small-screen layouts are the likeliest
    places for the next bug)
-4. single-host deployment polish (three GHCR images + `compose.yml` and quadlet
-   units are in place; multi-arch flash builds, image signing and cleanup remain)
-5. a better documented GPU validation workflow
+4. single-host deployment polish (CPU-only ReadFlow API/web images plus pinned
+   audio.cpp Compose and Quadlet units are in place; signing and cleanup remain)
+5. keep the four locked model packages and audio.cpp upgrade verification documented
 6. auth niceties that were deliberately deferred: 2FA, email reset, an active
    session list, an audit log
 
@@ -4283,8 +3945,8 @@ If you only remember a few things, remember these:
 - preserve the boring, centralized architecture
 - keep backend scheduling/chunking logic on the server
 - keep the frontend thin
-- keep the official Qwen integration aligned with the user's validated scripts
-- `flash-attn` is optional — provider falls back to SDPA when absent
+- keep the audio.cpp HTTP contract aligned with the validated benchmark requests
+- keep Torch, Qwen, CUDA and FlashAttention out of the ReadFlow API
 - bun is the package manager for all JS/TS, uv for all Python; do not reintroduce npm
 - `scripts/dev.sh` is the canonical way to run the app locally
 - the Docker images (`server/Dockerfile` + `web/Dockerfile`) are the canonical production path, driven by `compose.yml`

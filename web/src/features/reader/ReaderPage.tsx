@@ -263,9 +263,9 @@ export function ReaderPage() {
     knownDurationSeconds,
   } = playbackModel;
 
-  // A job whose model isn't the resident one is waiting behind another model's
-  // queue (a model swap is a full GPU reload). Show that proactively instead
-  // of only when playback finally runs dry.
+  // A job outside the scheduler's current model-affinity window may wait behind
+  // another model's requests. Show that proactively instead of only when
+  // playback finally runs dry.
   const runtimeStatus = useRuntimeStatus();
   const residentModelId = runtimeStatus?.resident_model_id ?? null;
   const residentVoiceId = runtimeStatus?.resident_voice_id ?? null;
@@ -1453,19 +1453,18 @@ export function ReaderPage() {
           </div>
         </div>
 
-        {/* Waiting on a model swap — the job's chunks are queued behind another
-          model that has to finish or rotate first. */}
+        {/* The scheduler is currently favoring another model's requests. */}
         {waitingOnModel ? (
           <div className="mx-auto w-full max-w-6xl px-4 pt-3 md:px-6">
             <div
               className="rounded-lg border border-[var(--line)] bg-[var(--surface-raised)] px-4 py-3 text-xs text-[var(--ink-secondary)]"
               role="status"
             >
-              Waiting for the GPU: currently rendering{" "}
+              Waiting for inference: currently rendering{" "}
               {modelLabel(residentModelId)}
               {residentVoiceLabel ? ` · ${residentVoiceLabel}` : ""}. This job
-              starts when that model rotates (about{" "}
-              {runtimeStatus?.model_residency_batches ?? 10} batches) or its
+              starts when that package rotates (after at most{" "}
+              {runtimeStatus?.model_residency_batches ?? 10} requests) or its
               queue finishes.
             </div>
           </div>

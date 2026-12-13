@@ -73,6 +73,31 @@ sessions = sa.Table(
 )
 sa.Index("sessions_user_id_idx", sessions.c.user_id)
 
+custom_voices = sa.Table(
+    "custom_voices",
+    metadata,
+    sa.Column("id", sa.Text, primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.Text,
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("display_name", sa.Text, nullable=False),
+    sa.Column("description", sa.Text, nullable=True),
+    sa.Column("reference_text", sa.Text, nullable=False),
+    sa.Column("reference_audio_bytes", sa.Integer, nullable=False),
+    sa.Column("reference_audio_seconds", sa.Float(53), nullable=False),
+    sa.Column("created_at", TIMESTAMP, nullable=False),
+    sa.Column("updated_at", TIMESTAMP, nullable=False),
+)
+sa.Index(
+    "custom_voices_user_name_idx",
+    custom_voices.c.user_id,
+    sa.func.lower(custom_voices.c.display_name),
+    unique=True,
+)
+
 folders = sa.Table(
     "folders",
     metadata,

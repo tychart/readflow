@@ -16,10 +16,12 @@ from app.media.store import MediaStore
 from app.scheduler.service import SchedulerService
 from app.scheduler.source_cache import SourceTextCache
 from app.synthesis.model_manager import ModelManager
-from app.synthesis.provider import FakeQwenProvider, QwenProvider, SynthesisProvider
+from app.synthesis.provider import AudioCppProvider, FakeSynthesisProvider, SynthesisProvider
 from app.synthesis.worker import SynthesisWorker
 from app.telemetry.service import TelemetryService
+from app.voices.catalog import VoiceCatalog
 from app.voices.registry import VoiceRegistry
+from app.voices.store import VoiceStore
 
 
 @dataclass(slots=True)
@@ -28,8 +30,8 @@ class AppServices:
 
     There is deliberately no `job_manager`/`library`/`progress` here: those are
     per-user scopes, built per request by `app.core.user_services`. What lives
-    here is what one machine owns — the database, the scheduler, the GPU, the
-    files, the event hub — plus `scheduler_jobs` and `auth`, which are
+    here is what one process owns — the database, scheduler, provider adapter,
+    files and event hub — plus `scheduler_jobs` and `auth`, which are
     system-scoped by nature.
     """
 
@@ -44,6 +46,8 @@ class AppServices:
     media_store: MediaStore
     telemetry: TelemetryService
     voice_registry: VoiceRegistry
+    voice_catalog: VoiceCatalog
+    voice_store: VoiceStore
     provider: SynthesisProvider
     model_manager: ModelManager
     worker: SynthesisWorker
@@ -66,7 +70,7 @@ async def build_services(
         database = (
             PostgresDatabase(settings.database_url) if settings.database_url else MemoryDatabase()
         )
-    # System scope: the scheduler serves every user's jobs because one GPU does.
+    # System scope: one machine-wide scheduler serves every user's jobs.
     # Per-user scopes are built per request (app.core.user_services).
     scheduler_jobs = JobManager(database, user_id=None)
     auth = AuthService(
@@ -82,25 +86,28 @@ async def build_services(
     telemetry = TelemetryService(settings.runtime.recent_events_limit)
     voice_registry = VoiceRegistry(settings, base_dir)
     voice_registry.get_voice(settings.runtime.default_voice_id)
-    provider: SynthesisProvider = (
-        FakeQwenProvider()
-        if settings.tts_provider == "fake"
-        else QwenProvider(
-            default_language=settings.runtime.default_language,
-            device=settings.runtime.device,
+    voice_store = VoiceStore(settings)
+    voice_catalog = VoiceCatalog(voice_registry, database, voice_store)
+    provider: SynthesisProvider
+    if settings.tts_provider == "fake":
+        provider = FakeSynthesisProvider()
+    else:
+        provider = AudioCppProvider(
+            base_url=settings.audio_cpp_url,
             estimated_chars_per_second=settings.runtime.estimated_chars_per_second,
             synthesis_token_headroom=settings.runtime.synthesis_token_headroom,
+            reference_max_bytes=settings.audio_cpp_reference_max_bytes,
+            max_response_bytes=settings.audio_cpp_max_response_bytes,
         )
-    )
     provider.validate_environment()
     hub = WebSocketHub()
-    model_manager = ModelManager(provider, telemetry, settings.runtime)
+    model_manager = ModelManager(provider, telemetry)
     worker = SynthesisWorker(
         config=settings.runtime,
         provider=provider,
         model_manager=model_manager,
         media_store=media_store,
-        voice_registry=voice_registry,
+        voice_catalog=voice_catalog,
         telemetry=telemetry,
         hub=hub,
     )
@@ -124,6 +131,8 @@ async def build_services(
         media_store=media_store,
         telemetry=telemetry,
         voice_registry=voice_registry,
+        voice_catalog=voice_catalog,
+        voice_store=voice_store,
         provider=provider,
         model_manager=model_manager,
         worker=worker,

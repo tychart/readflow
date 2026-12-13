@@ -4,14 +4,15 @@ import asyncio
 
 from app.core.app import create_app
 from app.core.config import Settings
-from app.synthesis.provider import FakeQwenProvider
+from app.synthesis.provider import FakeSynthesisProvider
 
 
-def test_settings_default_to_real_qwen_runtime():
+def test_settings_default_to_audio_cpp_runtime():
     settings = Settings()
 
-    assert settings.tts_provider == "qwen"
-    assert settings.runtime.default_model_id == "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    assert settings.tts_provider == "audio_cpp"
+    assert settings.audio_cpp_url == "http://127.0.0.1:8083"
+    assert settings.runtime.default_model_id == "qwen3_tts_0_6b_base_q8_0"
     assert settings.runtime.default_voice_id == "suzy"
     assert settings.runtime.default_language == "English"
 
@@ -24,7 +25,7 @@ def test_app_fixture_can_override_provider_to_fake(monkeypatch, tmp_path):
 
     async def run() -> None:
         async with app.router.lifespan_context(app):
-            assert isinstance(app.state.services.provider, FakeQwenProvider)
+            assert isinstance(app.state.services.provider, FakeSynthesisProvider)
 
     asyncio.run(run())
 

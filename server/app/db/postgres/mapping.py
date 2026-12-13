@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from app.core.time import from_datetime, to_datetime
-from app.db.models import Session, User
+from app.db.models import CustomVoice, Session, User
 from app.jobs.models import (
     ChunkRecord,
     ChunkStatus,
@@ -167,6 +167,34 @@ def session_from_row(row: Mapping[str, Any]) -> Session:
         created_at=from_datetime(row["created_at"]),
         last_seen_at=from_datetime(row["last_seen_at"]),
         expires_at=from_datetime(row["expires_at"]),
+    )
+
+
+def custom_voice_row(voice: CustomVoice) -> dict[str, Any]:
+    return {
+        "id": voice.id,
+        "user_id": voice.user_id,
+        "display_name": voice.display_name,
+        "description": voice.description,
+        "reference_text": voice.reference_text,
+        "reference_audio_bytes": voice.reference_audio_bytes,
+        "reference_audio_seconds": voice.reference_audio_seconds,
+        "created_at": to_datetime(voice.created_at),
+        "updated_at": to_datetime(voice.updated_at),
+    }
+
+
+def custom_voice_from_row(row: Mapping[str, Any]) -> CustomVoice:
+    return CustomVoice(
+        id=row["id"],
+        user_id=row["user_id"],
+        display_name=row["display_name"],
+        description=row["description"],
+        reference_text=row["reference_text"],
+        reference_audio_bytes=row["reference_audio_bytes"],
+        reference_audio_seconds=row["reference_audio_seconds"],
+        created_at=from_datetime(row["created_at"]),
+        updated_at=from_datetime(row["updated_at"]),
     )
 
 

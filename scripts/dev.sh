@@ -3,8 +3,8 @@
 # ReadFlow — one-command local dev stack.
 #
 # Brings the whole app up from one terminal, both halves hot-reloading:
-#   api   FastAPI/uvicorn on http://localhost:8000  (uv, --reload, real Qwen3-TTS
-#         by default; the model itself loads lazily on the first synthesis)
+#   api   FastAPI/uvicorn on http://localhost:8000  (uv, --reload; sends real
+#         synthesis requests to the separately managed audio.cpp service)
 #   web   Vite on http://localhost:5173             (bun, HMR, /api proxied to :8000)
 #         and on 0.0.0.0, so a phone or tablet on the same network can use it.
 #         The api itself stays loopback-only and is reached through Vite's proxy.
@@ -34,9 +34,10 @@
 #   scripts/dev.sh help
 #
 # Switches (env-var equivalent in brackets):
-#   --fake              boot with READFLOW_TTS_PROVIDER=fake — instant, no GPU,
-#                       no model load, deterministic audio            [DEV_PROVIDER=fake]
-#   --real              force the real Qwen3-TTS provider (default)   [DEV_PROVIDER=qwen]
+#   --fake              boot with READFLOW_TTS_PROVIDER=fake — instant,
+#                       deterministic audio                           [DEV_PROVIDER=fake]
+#   --real              use the separately running audio.cpp service
+#                                                                     [DEV_PROVIDER=audio_cpp]
 #   --localhost         bind the web dev server to loopback only, so nothing
 #                       else on the network can reach it         [DEV_WEB_HOST=localhost]
 #   --no-follow         start in the background, don't tail logs       [DEV_NO_FOLLOW=1]
@@ -58,7 +59,8 @@
 # Notes:
 #   * The web dev server binds 0.0.0.0 by default (opt out with --localhost); the api
 #     still binds 127.0.0.1, so LAN clients only reach it through Vite's /api proxy.
-#     There is no auth — treat a LAN URL as trusted-network only.
+#     Authentication still applies; use HTTPS through a trusted reverse proxy
+#     before exposing a hostname outside the local network.
 #   * Logs live in .dev-logs/ (gitignored); run state lives in .dev-logs/dev.state.
 #     Starting the stack rotates the previous api.log/web.log into
 #     .dev-logs/archive/ (newest DEV_LOG_RETENTION=10 kept per stream) so an
@@ -66,10 +68,9 @@
 #   * Nothing is ever killed by pattern — only the pids this script recorded, each
 #     in its own session so `uvicorn --reload`'s children go with it.
 #   * `uv sync` is the only operation that changes an existing Python environment.
-#     On first use this script creates the portable CPU profile; run
-#     `make install-cuda` first on a supported NVIDIA workstation. Every later
-#     process launch is `uv run --no-sync`, which keeps a restart from mutating
-#     the locked environment or triggering a reload from site-packages changes.
+#     On first use this script installs the API's portable dependencies. Inference
+#     remains in audio.cpp. Every later process launch is `uv run --no-sync`, so a
+#     restart never mutates the environment under WatchFiles.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -104,7 +105,7 @@ web_port=5173
 # Serving the web on the LAN by default is what makes the reader usable from a phone
 # without any extra setup. Vite proxies /api itself, so the api needs no LAN bind.
 web_host="${DEV_WEB_HOST:-0.0.0.0}"
-provider="${DEV_PROVIDER:-qwen}"
+provider="${DEV_PROVIDER:-audio_cpp}"
 memory_mode="${DEV_MEMORY:-0}"
 with_db=0
 wipe_db="${DEV_WIPE_DB:-0}"
@@ -405,13 +406,11 @@ preflight() {
     die "voice assets missing: ${missing[*]}"
   fi
 
-  # `uv sync` owns environment changes. A first-run checkout gets the portable
-  # CPU profile. CUDA is deliberately explicit (`make install-cuda`): package
-  # metadata cannot tell whether this host has a supported GPU, and a restart
-  # must never rewrite site-packages under WatchFiles.
+  # `uv sync` owns environment changes. The API itself is portable and has no
+  # local Torch/CUDA profile; audio.cpp owns all inference dependencies.
   if [[ ! -x server/.venv/bin/python ]]; then
-    info "server/.venv missing — running ${BOLD}uv sync --group dev --extra cpu${OFF}"
-    (cd server && uv sync --group dev --extra cpu)
+    info "server/.venv missing — running ${BOLD}uv sync --group dev${OFF}"
+    (cd server && uv sync --group dev)
   fi
 
   if [[ ! -x web/node_modules/.bin/vite ]]; then
@@ -903,7 +902,7 @@ start() {
     die "start failed — fix the error above and rerun scripts/dev.sh"
   fi
 
-  local provider_txt="qwen (real Qwen3-TTS)" provider_shown="${BOLD}qwen${OFF} ${DIM}(real Qwen3-TTS)${OFF}"
+  local provider_txt="audio.cpp (remote inference)" provider_shown="${BOLD}audio.cpp${OFF} ${DIM}(remote inference)${OFF}"
   if [[ $provider == fake ]]; then
     provider_txt="fake (no model, instant)"
     provider_shown="${YEL}fake${OFF} ${DIM}(no model, instant)${OFF}"
@@ -1109,7 +1108,7 @@ while ((i < ${#args[@]})); do
       cmd="$a"
       ;;
     --fake) provider=fake ;;
-    --real) provider=qwen ;;
+    --real) provider=audio_cpp ;;
     --localhost) web_host=localhost ;;
     --no-server) no_server=1 ;;
     --no-web) no_web=1 ;;
@@ -1125,8 +1124,8 @@ while ((i < ${#args[@]})); do
 done
 
 case "$provider" in
-  qwen | fake) ;;
-  *) die "DEV_PROVIDER must be 'qwen' or 'fake' (got '$provider')" ;;
+  audio_cpp | fake) ;;
+  *) die "DEV_PROVIDER must be 'audio_cpp' or 'fake' (got '$provider')" ;;
 esac
 
 case "$cmd" in

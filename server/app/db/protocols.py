@@ -43,8 +43,8 @@ Semantics every adapter must provide
 Scope
 -----
 A repository method prefixed `get_any` / `*_all` is **system scope**: it sees
-every user's rows and exists for the scheduler, which owns one GPU for the whole
-machine. No request handler may reach one.
+every user's rows and exists for the one machine-wide scheduler. No request
+handler may reach one.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ from collections.abc import Iterable
 from types import TracebackType
 from typing import Protocol, runtime_checkable
 
-from app.db.models import Session, User
+from app.db.models import CustomVoice, Session, User
 from app.jobs.models import ChunkRecord, Job, JobSummary
 from app.library.models import Folder, JobProgress, TrashEntry
 
@@ -70,6 +70,23 @@ class UserRepository(Protocol):
     async def get_by_username(self, username: str) -> User | None: ...
 
     async def list(self) -> list[User]: ...
+
+
+@runtime_checkable
+class CustomVoiceRepository(Protocol):
+    async def add(self, voice: CustomVoice) -> None: ...
+
+    async def save(self, voice: CustomVoice) -> None: ...
+
+    async def get(self, user_id: str, voice_id: str) -> CustomVoice | None: ...
+
+    async def get_any(self, voice_id: str) -> CustomVoice | None: ...
+
+    async def list(self, user_id: str) -> list[CustomVoice]: ...
+
+    async def delete(self, user_id: str, voice_id: str) -> None: ...
+
+    async def usage_count(self, user_id: str, voice_id: str) -> int: ...
 
 
 @runtime_checkable
@@ -214,6 +231,7 @@ class UnitOfWork(Protocol):
 
     users: UserRepository
     sessions: SessionRepository
+    voices: CustomVoiceRepository
     folders: FolderRepository
     jobs: JobRepository
     sources: JobSourceRepository
@@ -256,6 +274,7 @@ class Database(Protocol):
 
 
 __all__ = [
+    "CustomVoiceRepository",
     "Database",
     "FolderRepository",
     "JobRepository",

@@ -8,13 +8,18 @@ private container network, and named volumes that Podman labels for SELinux.
 # 1. Put this checkout where the units expect it (~/readflow).
 mkdir -p ~/.config/containers/systemd ~/.config/readflow
 
-# 2. Install the units (including the network).
+# 2. Install and verify the four pinned audio.cpp model packages. The Quadlet
+#    mounts this checkout's data/audio-cpp-models directory and the checked-in
+#    deploy/audio-cpp/server.json model registry read-only.
+make install-models
+
+# 3. Install the units (including the network).
 cp deploy/quadlet/*.container deploy/quadlet/*.network \
    deploy/quadlet/*.service deploy/quadlet/*.timer \
    ~/.config/containers/systemd/
 
-# 3. Operator-owned secrets (mode 0600). `readflow-pg` and `readflow-api` are
-#    resolved by container DNS on the `readflow` network.
+# 4. Operator-owned secrets (mode 0600). `readflow-pg`, `readflow-api`, and
+#    `readflow-audio-cpp` are resolved by container DNS on the private network.
 cat > ~/.config/readflow/readflow.env <<'ENV'
 POSTGRES_USER=readflow
 POSTGRES_PASSWORD=change-me
@@ -26,17 +31,20 @@ BACKUP_RETENTION=14
 ENV
 chmod 600 ~/.config/readflow/readflow.env
 
-# 4. Start it.
+# 5. Start it.
 systemctl --user daemon-reload
-systemctl --user enable --now readflow-pg.service readflow-api.service readflow-web.service
+systemctl --user enable --now readflow-pg.service readflow-audio-cpp.service \
+  readflow-api.service readflow-web.service
 systemctl --user enable --now readflow-backup.timer
 ```
 
 Notes:
 
-- **`DATABASE_URL` must use `readflow-pg`, not `127.0.0.1`.** The api runs in its
-  own network namespace, so loopback there is the api container itself. All three
-  units join `readflow.network`, which is what makes the name resolve.
+- **`DATABASE_URL` must use `readflow-pg`, not `127.0.0.1`.** The API runs in its
+  own network namespace, so loopback there is the API container itself. All four
+  units join `readflow.network`, which is what makes the service names resolve.
+- audio.cpp is private and unpublished. The API reaches it at
+  `http://readflow-audio-cpp:8080`; browsers reach only the web service.
 - The API runs its migrations on start (`server/docker-entrypoint.sh`), so the
   first boot creates the schema. Create the first account at `/setup`.
 - `readflow-pg` publishes no port. Only `readflow-api` reaches the database; add
@@ -47,9 +55,10 @@ Notes:
   sources `$ROOT/.env` when it exists, and that would silently override the
   `readflow.env` values the units were started with. Keep quadlet configuration
   in `~/.config/readflow/readflow.env` only.
-- The GPU device line requires the NVIDIA Container Toolkit **and** a fresh CDI
-  spec (`sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`). Drop it and
-  use the `-cpu` image on a machine without a GPU.
+- The audio.cpp GPU device line requires the NVIDIA Container Toolkit **and** a
+  fresh CDI spec (`sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`).
+  On a CPU-only host, use `compose.cpu.yml` or adapt the audio.cpp unit to the
+  pinned CPU image/backend and remove `AddDevice`.
 - The units install as *user* services (`WantedBy=default.target`). Enable
   lingering (`loginctl enable-linger $USER`) if the stack must start at boot
   without an interactive login.

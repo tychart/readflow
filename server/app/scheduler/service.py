@@ -37,8 +37,13 @@ from app.schemas.api import (
     job_to_summary,
 )
 from app.synthesis.model_manager import ModelManager
-from app.synthesis.provider import ModelVRAMError
-from app.synthesis.worker import RenderedChunkResult, SynthesisWorker
+from app.synthesis.provider import (
+    SynthesisBadAudioError,
+    SynthesisRequestError,
+    SynthesisTimeoutError,
+    SynthesisUnavailableError,
+)
+from app.synthesis.worker import SynthesisWorker
 from app.telemetry.memory import MemoryStats
 from app.telemetry.service import TelemetryService
 
@@ -46,13 +51,7 @@ logger = logging.getLogger(__name__)
 
 
 class BatchGroup(NamedTuple):
-    """The key one synthesis batch is drawn from.
-
-    A batch cannot mix models (different weights), languages, or voices (the
-    provider builds one prompt shape per batch), so this triple is the unit the
-    scheduler groups, orders and rotates over. It used to travel as a bare
-    `tuple[str, str, str]` that every call site unpacked positionally.
-    """
+    """Model, language, and voice affinity for one synthesis request."""
 
     model_id: str
     language: str
@@ -85,10 +84,8 @@ class SchedulerResidency(TypedDict):
 
 class SchedulerService:
     MEMORY_STATS_INTERVAL = 3.0
-    # A CUDA query can block behind the in-flight batch, so the live resource
-    # tick gives it a hard deadline. Exceeding it is expected under load, not an
-    # incident: the tick still publishes `memory: null` so stale readings are
-    # cleared, and the failure is reported once instead of every interval.
+    # Resource collection runs off the event loop and remains deadline-bounded.
+    # A failed probe publishes `memory: null` so stale readings are cleared.
     MEMORY_STATS_TIMEOUT = 2.0
 
     def __init__(
@@ -127,29 +124,22 @@ class SchedulerService:
         self._last_tick_at: float | None = None
         self._last_error: str | None = None
         self._consecutive_errors = 0
-        # Set while dispatch is intentionally paused (e.g. the VRAM hard limit),
-        # cleared once a batch is dispatched again. `_warning_key` is the stable
-        # identity of the cause: the human message carries live measurements
-        # that change every tick, so deduplicating on the text would record a
-        # telemetry event per tick and flush the rest of the event log.
+        # Set while dispatch is intentionally paused by an inference failure,
+        # and cleared once a request is dispatched again. `_warning_key` keeps
+        # repeated failures from flooding the telemetry ring buffer.
         self._warning: str | None = None
         self._warning_key: str | None = None
-        # Measured marginal allocated VRAM per chunk, learned from the last
-        # completed batch. Used to size the next batch against the soft limit.
-        self._vram_per_chunk_mb: float | None = None
         # True while the live memory probe is failing, so the loop logs the
         # transition once rather than dumping a traceback every interval.
         self._memory_probe_failing = False
-        # Model/voice residency. A model swap is a full weight reload (and clears
-        # the prompt cache), so the scheduler holds a model for a minimum number
-        # of batches; voice switches are cheap and only get a short bias.
+        # Model/voice request affinity. audio.cpp owns actual loading and
+        # eviction; these counters only reduce needless package switching.
         self._resident_model_id: str | None = None
         self._resident_voice_id: str | None = None
         self._batches_on_model = 0
         self._batches_on_voice = 0
-        # Stall tracking for the self-recovery policy: when dispatch was first
-        # blocked with work pending, and how many escalating actions have been
-        # taken since. Both reset as soon as a batch dispatches.
+        # Stall tracking for local HTTP-adapter recovery after an ambiguous
+        # upstream timeout. Both values reset as soon as dispatch resumes.
         self._blocked_since: float | None = None
         self._recovery_attempts = 0
 
@@ -161,11 +151,6 @@ class SchedulerService:
             "consecutive_errors": self._consecutive_errors,
             "warning": self._warning,
         }
-
-    @property
-    def vram_per_chunk_mb(self) -> float | None:
-        """Measured marginal allocated VRAM per rendered chunk, if known."""
-        return self._vram_per_chunk_mb
 
     def residency_snapshot(self) -> SchedulerResidency:
         """The model/voice the scheduler is currently committed to."""
@@ -236,10 +221,9 @@ class SchedulerService:
     async def _probe_memory_stats(self) -> MemoryStats | None:
         """One bounded memory snapshot for the live tick, or None when unavailable.
 
-        The CUDA query runs on a thread, but it can still block behind the batch
-        being synthesized, so a timeout here is a normal consequence of a busy
-        GPU. Logging it once per failure streak keeps the log readable; the null
-        reading itself is what tells the Admin view that the value is stale.
+        Collection runs on a thread so system probes cannot hold the event
+        loop. Logging once per failure streak keeps the log readable; a null
+        reading tells the Admin view that the value is stale.
         """
         try:
             stats = await asyncio.wait_for(
@@ -249,8 +233,7 @@ class SchedulerService:
             if not self._memory_probe_failing:
                 self._memory_probe_failing = True
                 logger.info(
-                    "Memory probe exceeded %.1fs (GPU busy); publishing null readings "
-                    "until it recovers",
+                    "Memory probe exceeded %.1fs; publishing null readings until it recovers",
                     self.MEMORY_STATS_TIMEOUT,
                 )
             return None
@@ -304,10 +287,6 @@ class SchedulerService:
         self._telemetry.set_queue_depth(sum(job.pending_chunks for job in summaries))
         block = await self._dispatch_tick(planned, summaries)
         await self._supervise_dispatch(block)
-        # Keep the model resident while there is dispatchable work; only let it
-        # idle out once the queue is genuinely empty. Paused jobs do not count:
-        # they keep plan-ahead chunks in `PLANNED` but nothing will render them.
-        await self._model_manager.maybe_unload_idle(has_pending_work=bool(planned))
         await self._broadcast_scheduler_state()
 
     async def _dispatch_tick(
@@ -380,10 +359,7 @@ class SchedulerService:
             },
         )
         try:
-            if action == RecoveryAction.UNLOAD_MODEL:
-                await self._model_manager.unload()
-            else:
-                await self._model_manager.reset_provider()
+            await self._model_manager.reset_provider()
         except Exception:
             # Recovery failing must not kill the tick; the next attempt is
             # scheduled with a longer delay and the failure stays visible.
@@ -403,7 +379,7 @@ class SchedulerService:
 
         The full queue (chunk text, priorities) is fetched over HTTP by the
         admin queue page; this only carries the counters plus the identity of
-        the batch currently being rendered, so that view can refresh live
+        the request currently being rendered, so that view can refresh live
         without polling and without re-sending the whole queue every tick.
         """
         # A broadcast is a freshness boundary: the batch that just finished
@@ -417,11 +393,9 @@ class SchedulerService:
                 type="scheduler_state",
                 payload={
                     "queue_depth": sum(job.pending_chunks for job in summaries),
-                    "batch_candidates": self._config.batch_candidates_small_model,
                     "active_batch": (
                         active_batch.model_dump() if active_batch is not None else None
                     ),
-                    "vram_per_chunk_mb": self._vram_per_chunk_mb,
                     **self.residency_snapshot(),
                     **self.liveness_snapshot(),
                 },
@@ -608,7 +582,7 @@ class SchedulerService:
           without hitting the render ceiling.
         - 2: background work \u2014 queued jobs and listeners already at or above
           the comfortable buffer. These round-robin together, so a
-          fully-prebuffered listener stops monopolising the GPU.
+          fully-prebuffered listener stops monopolising inference.
 
         These bands are *priority only*. Rendering is bounded by
         `render_ahead_seconds` (0 = unlimited), never by the band threshold, so
@@ -668,31 +642,24 @@ class SchedulerService:
         return band, "Background", "Queued job with no active listener."
 
     def _group_key(self, chunk: ChunkRecord, jobs: Mapping[str, FolderJob]) -> BatchGroup:
-        """The (model, language, voice) a chunk must be batched under."""
+        """The model, language, and voice affinity for a chunk request."""
         job = jobs[chunk.job_id]
         return BatchGroup(job.model_id, job.language, chunk.voice_id)
 
     def _group_chunks(
         self, chunks: list[ChunkRecord], jobs: Mapping[str, FolderJob]
     ) -> dict[BatchGroup, list[ChunkRecord]]:
-        """Group chunks by the scheduler's batch key: model, language, voice.
-
-        One batch is always drawn from a single group, so preserving insertion
-        order here is what makes the highest-priority group win.
-        """
+        """Group chunks by model, language, and voice request affinity."""
         grouped: dict[BatchGroup, list[ChunkRecord]] = defaultdict(list)
         for chunk in chunks:
             grouped[self._group_key(chunk, jobs)].append(chunk)
         return dict(grouped)
 
     def _sync_residency(self) -> None:
-        """Drop residency state when the loaded model no longer matches it.
+        """Drop affinity state when the manager no longer tracks its model.
 
-        Evicting or erroring out unloads the model, so a previously resident
-        model id would otherwise be advertised (and preferred) while nothing is
-        actually loaded. Skip the LOADING window: the new weights are not
-        recorded on the manager yet, and resetting there would drop the counter
-        mid-load.
+        This is scheduler preference, not proof that audio.cpp has a model
+        loaded; remote lifecycle state is intentionally not inferred.
         """
         if self._model_manager.state in {ModelState.LOADING, ModelState.BUSY}:
             return
@@ -709,14 +676,10 @@ class SchedulerService:
         groups: dict[BatchGroup, list[ChunkRecord]],
         jobs: Mapping[str, FolderJob],
     ) -> BatchGroup:
-        """Pick which (model, language, voice) group gets the next batch.
+        """Pick which model/language/voice group gets the next request.
 
-        Model residency is the expensive axis: swapping unloads and reloads the
-        weights (and clears the prompt cache), so a resident model is held until
-        either it has nothing left to render, the residency window elapses, or
-        an active listener (band 0) on another model needs it now. At a rotation
-        boundary the model with an active listener wins; otherwise the next
-        model in priority order gets a turn so nobody starves.
+        The affinity window reduces package switching while preserving an
+        urgent listener's priority and eventual fairness across models.
         """
         self._sync_residency()
         by_model: dict[str, list[BatchGroup]] = {}
@@ -739,7 +702,7 @@ class SchedulerService:
             others = [model for model in model_order if model != resident]
             boundary = self._batches_on_model >= self._config.model_residency_batches
             if boundary:
-                # Window elapsed: an active listener gets the GPU first, otherwise
+                # Window elapsed: an active listener gets inference first, otherwise
                 # the next model in priority order takes a turn. Both keep the
                 # swap rate at most once per residency window.
                 other_urgent = [model for model in others if model in urgent_models]
@@ -780,28 +743,18 @@ class SchedulerService:
         self,
         ranked_chunks: list[ChunkRecord],
         jobs: Mapping[str, FolderJob],
-        vram_allocated_mb: int,
-        vram_total_mb: int,
-        *,
-        vram_headroom_mb: int | None = None,
     ) -> tuple[BatchGroup | None, list[ChunkRecord]]:
-        """Pick the next batch exactly as the scheduler would dispatch it.
+        """Pick the next one-chunk request exactly as dispatch will.
 
         Shared by `_render_next_batch` and `queue_snapshot` so the admin queue
-        view can mark the real "up next" chunks instead of re-deriving them.
+        view can mark the real "up next" chunk without re-deriving policy.
+        audio.cpp request parallelism is deliberately not modelled as batching.
         """
         grouped = self._group_chunks(ranked_chunks, jobs)
         if not grouped:
             return None, []
         group_key = self._choose_group_key(list(grouped), grouped, jobs)
-        chunks = grouped[group_key]
-        batch_size = self._choose_batch_size(
-            len(chunks),
-            vram_allocated_mb,
-            vram_total_mb,
-            vram_headroom_mb=vram_headroom_mb,
-        )
-        return group_key, chunks[:batch_size]
+        return group_key, grouped[group_key][:1]
 
     async def _render_next_batch(
         self, ranked_chunks: list[ChunkRecord], jobs: Sequence[FolderJob]
@@ -809,46 +762,7 @@ class SchedulerService:
         if not ranked_chunks:
             return None
         jobs_by_id = {job.id: job for job in jobs}
-        stats = await self._dispatch_memory_stats()
-        if stats is None or (
-            stats.device.startswith("cuda")
-            and (stats.vram_allocated_mb is None or stats.vram_reserved_mb is None)
-        ):
-            # Monitoring can retain RAM when a GPU query fails, but dispatch
-            # must not interpret missing allocator readings as zero usage. A
-            # monitoring blip is not a stall, so it is not a recovery target.
-            self._set_warning(
-                "GPU memory statistics unavailable; dispatch paused until readings recover.",
-                key="gpu_memory_unavailable",
-            )
-            return DispatchBlock.MONITORING
-        # Keep scheduler limits scoped to ReadFlow's allocator, not device-wide
-        # usage. These are different from the system totals shown in Admin.
-        vram_total = stats.vram_total_mb or 0
-        vram_allocated = stats.vram_allocated_mb or 0
-        hard_limit = self._config.vram_hard_limit_mb
-        live_vram = self._live_vram_mb(stats)
-        if hard_limit > 0 and live_vram >= hard_limit:
-            # Only memory that cannot be reclaimed counts against the hard
-            # limit. Comparing the *reserved* pool here is what used to freeze
-            # the scheduler for hours: the caching allocator never shrinks it,
-            # so one peak batch pinned it above the limit permanently while
-            # most of it was free cache. Recovery unloads the model, which is
-            # the only way to give VRAM back while work is pending.
-            self._set_warning(
-                f"Live VRAM is at the hard limit ({live_vram} MiB >= {hard_limit} MiB); "
-                "dispatch paused. The model is unloaded automatically if this does not "
-                "clear, or raise the limit in Admin.",
-                key="vram_hard_limit",
-            )
-            return DispatchBlock.MEMORY
-        group_key, batch = self._select_next_batch(
-            ranked_chunks,
-            jobs_by_id,
-            vram_allocated,
-            vram_total,
-            vram_headroom_mb=self._vram_headroom_mb(stats),
-        )
+        group_key, batch = self._select_next_batch(ranked_chunks, jobs_by_id)
         if group_key is None or not batch:
             return None
         self._clear_warning()
@@ -865,20 +779,25 @@ class SchedulerService:
             results = await self._worker.render_batch(model_id, batch)
         except asyncio.CancelledError:
             raise
-        except ModelVRAMError as exc:
-            # The model could not even be loaded, so no chunk was attempted.
-            # Charging an attempt here let one low-VRAM moment mark an entire
-            # book failed three chunks at a time; requeue them untouched and
-            # let the stall supervisor decide when to try loading again.
-            logger.warning("Not enough VRAM to load %s: %s", model_id, exc)
+        except (SynthesisTimeoutError, SynthesisUnavailableError) as exc:
+            # A transport timeout is ambiguous: audio.cpp may still be working.
+            # Never charge the chunk or immediately overlap a retry upstream.
+            logger.warning("Inference service unavailable for %s: %s", model_id, exc)
+            self._model_manager.mark_error(str(exc))
             self._set_warning(
-                f"Not enough VRAM to load {model_id}; the batch is requeued and the "
-                "scheduler retries automatically.",
-                key="model_load_vram",
+                "Inference service unavailable; dispatch is paused before retrying.",
+                key="inference_unavailable",
             )
             for chunk in batch:
                 await self._job_manager.mark_chunk_planned(chunk)
-            return DispatchBlock.MEMORY
+            return DispatchBlock.PROVIDER_ERROR
+        except (SynthesisRequestError, SynthesisBadAudioError) as exc:
+            # These failures are deterministic for this request. Retrying would
+            # waste inference time and, for bad references, can expose private data in
+            # repeated upstream error handling.
+            logger.warning("Permanent synthesis request failure: %s", exc)
+            await self._fail_batch_permanently(batch, exc)
+            return None
         except Exception as exc:
             # Never let one bad batch kill the loop. The chunks are retried
             # within their attempt budget; once that is spent only those chunks
@@ -886,10 +805,6 @@ class SchedulerService:
             logger.exception("Batch render failed for %d chunk(s)", len(batch))
             await self._handle_batch_failure(batch, exc)
             return
-        # `strict=False`: the worker shrinks a batch when it hits an OOM and
-        # retries, so a short result list is expected here (leftovers are
-        # requeued below).
-        self._record_vram_estimate(len(results), results, base_allocated_mb=vram_allocated)
         for chunk, result in zip(batch, results, strict=False):
             try:
                 job = await self._job_manager.mark_chunk_written(
@@ -897,9 +812,8 @@ class SchedulerService:
                     duration_seconds=result.duration_seconds,
                 )
             except KeyError:
-                # The job was purged from the trash while its batch was on the
-                # GPU. Nothing to write to; drop the result instead of killing
-                # the tick.
+                # The job was purged while its request was in flight. Nothing
+                # remains to write to; drop the result instead of killing the tick.
                 logger.info("Dropping result for purged job %s", chunk.job_id)
                 continue
             message_type = "job_completed" if job.status == JobStatus.COMPLETED else "chunk_ready"
@@ -921,12 +835,22 @@ class SchedulerService:
                 ).model_dump(),
             )
 
-        # The worker shrinks a batch when it hits an OOM and retries. Any chunk
-        # it did not return is put back in the queue so it is rendered on a
-        # later tick rather than left stuck in `RENDERING`.
+        # A malformed provider implementation must not leave a chunk stuck in
+        # `RENDERING` if it returns fewer results than requested.
         for chunk in batch[len(results) :]:
             await self._job_manager.mark_chunk_planned(chunk)
         return None
+
+    async def _fail_batch_permanently(self, batch: list[ChunkRecord], error: Exception) -> None:
+        message = f"{type(error).__name__}: {error}"
+        for chunk in batch:
+            try:
+                await self._job_manager.mark_chunk_failed(chunk, message)
+            except KeyError:
+                continue
+        self._telemetry.record_event(
+            "request_rejected", {"error": message, "chunk_count": len(batch)}
+        )
 
     async def _handle_batch_failure(self, batch: list[ChunkRecord], error: Exception) -> None:
         """Requeue or fail the chunks of a batch that raised.
@@ -947,63 +871,8 @@ class SchedulerService:
                 continue
         self._telemetry.record_event("batch_failed", {"error": message, "chunk_count": len(batch)})
 
-    async def _dispatch_memory_stats(self) -> MemoryStats | None:
-        """Admission readings for one dispatch, bounded by a deadline.
-
-        Dispatch needs the readings, so unlike the live resource tick a failure
-        here has to skip the batch. It must still not hang the tick: an
-        unbounded query would freeze the whole scheduling loop, which is the
-        class of bug this file exists to prevent.
-        """
-        try:
-            return await asyncio.wait_for(
-                self._model_manager.memory_stats(), timeout=self.MEMORY_STATS_TIMEOUT
-            )
-        except TimeoutError:
-            logger.info("Memory probe exceeded %.1fs before dispatch", self.MEMORY_STATS_TIMEOUT)
-        except Exception:
-            logger.warning("Memory statistics unavailable before dispatch", exc_info=True)
-        return None
-
-    def _live_vram_mb(self, stats: MemoryStats) -> int:
-        """VRAM that dispatch cannot get back without unloading something.
-
-        That is live tensor memory plus whatever the device is using that
-        ReadFlow does not own through the allocator (CUDA context, another
-        process). `reserved - allocated` is deliberately excluded: it is the
-        caching allocator's free pool, which `torch.cuda.empty_cache()` hands
-        back, so counting it against the hard limit claimed a full GPU while
-        most of the pool was unused.
-        """
-        allocated = stats.vram_allocated_mb or 0
-        if stats.vram_used_mb is None or stats.vram_reserved_mb is None:
-            return allocated
-        return allocated + max(0, stats.vram_used_mb - stats.vram_reserved_mb)
-
-    def _vram_headroom_mb(self, stats: MemoryStats) -> int | None:
-        """Memory a new batch can use without evicting anything.
-
-        Device free memory plus the allocator's own unreserved pool: blocks
-        already reserved but not allocated are handed to the next batch instead
-        of being requested from the driver. Bounding the batch this way avoids
-        dispatching work that can only end in an OOM-and-shrink cycle during a
-        long render.
-        """
-        if stats.vram_free_mb is None:
-            return None
-        reclaimable = 0
-        if stats.vram_reserved_mb is not None and stats.vram_allocated_mb is not None:
-            reclaimable = max(0, stats.vram_reserved_mb - stats.vram_allocated_mb)
-        return stats.vram_free_mb + reclaimable
-
     def _set_warning(self, message: str, *, key: str | None = None) -> None:
-        """Publish why dispatch is paused, recording each cause once.
-
-        `key` is the stable identity of the cause (`message` by default). The
-        VRAM figure in the message moves by a few MiB every tick, so comparing
-        the rendered text recorded hundreds of identical telemetry events and
-        pushed the rest of the event log out of its ring buffer.
-        """
+        """Publish why dispatch is paused, recording each cause once."""
         identity = key or message
         self._warning = message
         if self._warning_key == identity:
@@ -1015,61 +884,6 @@ class SchedulerService:
     def _clear_warning(self) -> None:
         self._warning = None
         self._warning_key = None
-
-    def _choose_batch_size(
-        self,
-        available: int,
-        vram_allocated_mb: int,
-        vram_total_mb: int,
-        *,
-        vram_headroom_mb: int | None = None,
-    ) -> int:
-        """Largest candidate batch that fits both the soft limit and real headroom.
-
-        `available` is the number of chunks waiting, not a memory figure: the
-        candidate list is trimmed by the chunk count at the end.
-        """
-        candidates = list(self._config.batch_candidates_small_model)
-        # The configured soft limit is the budget for the batch's peak allocated
-        # working set (falling back to physical VRAM when it is 0/unset). Size
-        # the batch from the measured per-chunk cost so the budget is respected
-        # without being fooled by the sticky reserved pool.
-        budget = self._config.vram_soft_limit_mb or vram_total_mb
-        if budget > 0:
-            if vram_allocated_mb >= budget:
-                return 1
-            if self._vram_per_chunk_mb:
-                max_by_budget = int((budget - vram_allocated_mb) / self._vram_per_chunk_mb)
-                candidates = [size for size in candidates if size <= max_by_budget] or [1]
-        if vram_headroom_mb is not None and self._vram_per_chunk_mb:
-            fit = int(vram_headroom_mb / self._vram_per_chunk_mb)
-            candidates = [size for size in candidates if size <= fit] or [1]
-        for size in candidates:
-            if available >= size:
-                return size
-        return 1
-
-    def _record_vram_estimate(
-        self,
-        rendered: int,
-        results: list[RenderedChunkResult],
-        *,
-        base_allocated_mb: int,
-    ) -> None:
-        """Learn the marginal allocated VRAM cost of one chunk.
-
-        `allocated` is used rather than `reserved`: the caching allocator's
-        reserved pool only grows, so a single large batch would pin it at its
-        peak forever and permanently shrink every later batch. The marginal
-        cost is the batch's peak allocated memory minus the idle baseline,
-        divided by the number of chunks that actually rendered.
-        """
-        if rendered <= 0 or not results:
-            return
-        peak_allocated_mb = max(result.allocated_vram_mb for result in results)
-        marginal_mb = peak_allocated_mb - base_allocated_mb
-        if marginal_mb > 0:
-            self._vram_per_chunk_mb = marginal_mb / rendered
 
     # ── Admin queue inspection ─────────────────────────────────────────
 
@@ -1276,7 +1090,7 @@ class SchedulerService:
         produced self-inconsistent responses (e.g. `queue_depth: 0` alongside a
         chunk already marked `written`). Everything below runs in one turn.
 
-        Ordering, priority bands, and the predicted next batch all come from the
+        Ordering, priority bands, and the predicted next request all come from the
         same helpers the real scheduler uses, so the admin view cannot drift
         from what the scheduler will actually do.
         """
@@ -1297,11 +1111,9 @@ class SchedulerService:
         pending = self._pending_chunks_for_inspection(jobs, summaries)
         planned = await self._job_manager.planned_chunks()
         renderable = self._ordered_for_dispatch(list(planned), summaries)
-        # The next batch is a prediction. It is sized without live VRAM figures
-        # (that would require the blocking provider call described above); the
-        # real dispatch still applies the VRAM-aware downshift in
-        # `_render_next_batch`.
-        _next_key, next_batch = self._select_next_batch(renderable, summaries_by_id, 0, 0)
+        # The next request is a prediction using the same one-chunk selector as
+        # real dispatch; no provider call is needed to build this snapshot.
+        _next_key, next_batch = self._select_next_batch(renderable, summaries_by_id)
         next_batch_ids = {(chunk.job_id, chunk.index, chunk.version) for chunk in next_batch}
         pending_ranks = {
             (chunk.job_id, chunk.index, chunk.version): rank

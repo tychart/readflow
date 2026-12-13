@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from time import monotonic
-
-from app.core.config import RuntimeConfig
 from app.jobs.models import ModelState
-from app.synthesis.provider import ModelVRAMError, SynthesisProvider
+from app.synthesis.provider import SynthesisProvider
 from app.telemetry.memory import MemoryStats
 from app.telemetry.service import TelemetryService
 
@@ -14,14 +11,11 @@ class ModelManager:
         self,
         provider: SynthesisProvider,
         telemetry: TelemetryService,
-        config: RuntimeConfig,
     ) -> None:
         self._provider = provider
         self._telemetry = telemetry
-        self._config = config
         self._state = ModelState.UNLOADED
         self._loaded_model_id: str | None = None
-        self._last_used_at: float | None = None
         self._last_error: str | None = None
 
     @property
@@ -35,92 +29,65 @@ class ModelManager:
 
     @property
     def loaded_model_id(self) -> str | None:
-        """Model id currently loaded in VRAM, or None when unloaded."""
-        return self._loaded_model_id
+        """Model most recently requested from the inference service.
 
-    def set_device(self, device: str) -> None:
-        self._provider.set_device(device)
-        # If the model was in NOT_ENOUGH_VRAM state and the device setting
-        # changed, reset to UNLOADED so the next load attempt can succeed.
-        if self._state == ModelState.NOT_ENOUGH_VRAM:
-            self._state = ModelState.UNLOADED
-            self._telemetry.set_model_state(self._state)
+        audio.cpp may have idle-unloaded it; Readflow never presents this value
+        as proof of remote residency.
+        """
+        return self._loaded_model_id
 
     async def ensure_loaded(self, model_id: str) -> None:
         if self._loaded_model_id == model_id and self._state in {
-            ModelState.WARM_IDLE,
+            ModelState.UNLOADED,
             ModelState.BUSY,
         }:
             self._touch()
             return
-        # A previous failure (out of VRAM, timeout, bad load) is cleared before
-        # retrying so the next attempt always starts from a known state.
-        if self._state in {ModelState.NOT_ENOUGH_VRAM, ModelState.ERROR}:
+        # A previous transport failure is cleared before retrying so the next
+        # attempt always starts from a known state.
+        if self._state == ModelState.ERROR:
             self._state = ModelState.UNLOADED
         self._state = ModelState.LOADING
         self._telemetry.set_model_state(self._state)
         try:
             await self._provider.load_model(model_id)
-        except ModelVRAMError as exc:
-            self._state = ModelState.NOT_ENOUGH_VRAM
-            self._loaded_model_id = None
-            self._last_used_at = None
-            self._last_error = str(exc)
-            self._telemetry.set_model_state(self._state)
-            raise
         except Exception as exc:
-            # Anything that is not a VRAM error (network failure, missing
-            # dependency, timed-out/hung load) must still resolve the state out
-            # of LOADING. Leaving it there made the model look permanently busy
-            # and hid the real failure from the admin view.
+            # Any validation or transport failure must resolve the state out of
+            # LOADING so the real failure remains visible to the admin view.
             self._state = ModelState.ERROR
             self._loaded_model_id = None
-            self._last_used_at = None
             self._last_error = f"{type(exc).__name__}: {exc}"
             self._telemetry.set_model_state(self._state)
             self._telemetry.record_event("model_load_error", {"error": self._last_error})
             raise
         self._loaded_model_id = model_id
-        self._state = ModelState.WARM_IDLE
+        # The adapter accepted this package id, but audio.cpp loads lazily on the
+        # synthesis request and may evict it independently. Never claim it is
+        # warm merely because local validation succeeded.
+        self._state = ModelState.UNLOADED
         self._last_error = None
         self._touch()
-
-    async def unload(self) -> None:
-        if self._state == ModelState.UNLOADED:
-            return
-        self._state = ModelState.EVICTING
-        self._telemetry.set_model_state(self._state)
-        await self._provider.unload_model()
-        self._loaded_model_id = None
-        self._state = ModelState.UNLOADED
-        self._last_used_at = None
-        self._last_error = None
-        self._telemetry.set_model_state(self._state)
-        self._telemetry.set_idle_deadline(None)
 
     async def reset_provider(self) -> None:
         """Recover from an errored or hung provider without a server restart.
 
-        Calls the provider's synchronous `reset` (never the worker executor,
-        which may be the thing that is stuck), discards all cached model state,
-        and returns to UNLOADED so the next batch triggers a fresh load.
+        Recreates the local HTTP client and discards cached adapter state. It
+        does not claim to cancel an ambiguous request still running upstream.
         """
-        self._state = ModelState.EVICTING
+        self._state = ModelState.UNLOADED
         self._telemetry.set_model_state(self._state)
-        self._provider.reset()
+        await self._provider.reset()
         self._loaded_model_id = None
-        self._last_used_at = None
         self._last_error = None
         self._state = ModelState.UNLOADED
         self._telemetry.set_model_state(self._state)
-        self._telemetry.set_idle_deadline(None)
         self._telemetry.record_event("provider_reset", {})
 
     def mark_error(self, message: str) -> None:
         """Flag an unrecoverable provider failure (e.g. a timed-out call).
 
         Sets `ModelState.ERROR`, which makes the scheduler stop dispatching new
-        batches until `reset_provider` is called.
+        requests until `reset_provider` is called.
         """
         self._state = ModelState.ERROR
         self._last_error = message
@@ -132,42 +99,24 @@ class ModelManager:
         self._touch()
 
     def mark_idle(self) -> None:
-        # Never let the end of a batch clobber an ERROR transition: that state
+        # Never let the end of a request clobber an ERROR transition: that state
         # is the circuit breaker the scheduler reads on the next tick.
         if self._state == ModelState.ERROR:
             return
-        self._state = ModelState.WARM_IDLE if self._loaded_model_id else ModelState.UNLOADED
+        self._state = ModelState.UNLOADED
         self._touch()
-
-    async def maybe_unload_idle(self, *, has_pending_work: bool = False) -> None:
-        if not self._loaded_model_id or self._last_used_at is None:
-            return
-        deadline = self._last_used_at + self._config.idle_unload_seconds
-        self._telemetry.set_idle_deadline(deadline)
-        # Keep VRAM while there is still unrendered work, even across long gaps;
-        # the model is the thing that will do that work. It is released only
-        # once the queue is empty and the idle timeout has elapsed.
-        if has_pending_work:
-            return
-        if monotonic() >= deadline and self._state != ModelState.BUSY:
-            await self.unload()
 
     async def memory_stats(self) -> MemoryStats:
         stats = await self._provider.memory_stats()
-        if self._state in {ModelState.LOADING, ModelState.EVICTING}:
+        if self._state == ModelState.LOADING:
             device = self._state
-        elif self._state in {ModelState.WARM_IDLE, ModelState.BUSY} and self._loaded_model_id:
+        elif self._state == ModelState.BUSY and self._loaded_model_id:
             device = stats.device
         else:
             device = "unloaded"
-        # Only the device label follows lifecycle state. Host/GPU measurements
-        # remain visible even when the model is unloaded or running on CPU.
+        # Only the label follows local request state. The adapter reports API
+        # host memory and intentionally has no visibility into remote VRAM.
         return stats.model_copy(update={"device": device})
 
     def _touch(self) -> None:
-        self._last_used_at = monotonic()
         self._telemetry.set_model_state(self._state)
-        if self._last_used_at is None:
-            self._telemetry.set_idle_deadline(None)
-        else:
-            self._telemetry.set_idle_deadline(self._last_used_at + self._config.idle_unload_seconds)

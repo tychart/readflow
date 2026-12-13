@@ -3,10 +3,10 @@
 #   podman compose -f compose.cpu.yml up -d          # or: docker compose -f compose.cpu.yml up -d
 #   podman compose -f compose.cpu.yml up -d --build # build from this checkout
 #
-# The api image is the CPU variant (CPU-only torch). It works without any NVIDIA
-# driver or container toolkit, but synthesising a book on a CPU is very slow, so
-# this is best for trying the app out and for UI development. Long jobs are
-# practical on a GPU (see compose.yml).
+# The ReadFlow API is CPU-only in every deployment. This stack also runs the
+# separate audio.cpp inference service on CPU, so it needs no NVIDIA driver or
+# container toolkit. Synthesis is much slower than with compose.yml's GPU-backed
+# audio.cpp service.
 #
 # Tip: for a fast UI-only stack, use the fake provider so no model ever loads:
 #   READFLOW_TTS_PROVIDER=fake podman compose -f compose.cpu.yml up -d
@@ -35,17 +35,48 @@ services:
       retries: 10
       start_period: 20s
 
+  audio-cpp:
+    image: ${READFLOW_AUDIO_CPP_CPU_IMAGE:-ghcr.io/0xshug0/audio.cpp@sha256:1e7bb0ec1888b088939f1551afb2ec2a004d7bc277e61c0c9762fe79782d9de4}
+    restart: unless-stopped
+    command:
+      - server
+      - --config
+      - /etc/audio-cpp/server.json
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --backend
+      - cpu
+      - --models-root
+      - /models
+      - --idle-unload-ms
+      - "300000"
+      - --max-loaded-models
+      - "1"
+      - --no-ui
+      - --log
+    volumes:
+      - ./deploy/audio-cpp/server.json:/etc/audio-cpp/server.json:ro,Z
+      - ${READFLOW_AUDIO_CPP_MODELS_DIR:-./data/audio-cpp-models}:/models:ro,Z
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+
   api:
-    # Deliberately NOT `${READFLOW_API_IMAGE}`. That variable selects the GPU
-    # image, and a `.env` written for compose.yml made the CPU stack silently run
-    # the CUDA image (no driver, `--device` never requested).
-    image: ${READFLOW_CPU_API_IMAGE:-ghcr.io/tychart/readflow-api:latest-cpu}
+    image: ${READFLOW_API_IMAGE:-ghcr.io/tychart/readflow-api:latest}
     build:
       context: server
-      target: cpu
     restart: unless-stopped
     depends_on:
       pg:
+        condition: service_healthy
+      audio-cpp:
         condition: service_healthy
     environment:
       # Derived from the pg service's credentials for the same reason as
@@ -53,20 +84,15 @@ services:
       # itself, not at `pg`.
       DATABASE_URL: ${READFLOW_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-readflow}:${POSTGRES_PASSWORD:-readflow}@pg:5432/${POSTGRES_DB:-readflow}}
       READFLOW_COOKIE_SECURE: ${READFLOW_COOKIE_SECURE:-auto}
-      READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-qwen}
+      READFLOW_TTS_PROVIDER: ${READFLOW_TTS_PROVIDER:-audio_cpp}
+      READFLOW_AUDIO_CPP_URL: ${READFLOW_AUDIO_CPP_URL:-http://audio-cpp:8080}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
       # Rendered audio lives on a volume, not in the container's /tmp.
       READFLOW_MEDIA_DIR: /rendered-audio
-      HF_HOME: /home/readflow/.cache/huggingface
-      HF_TOKEN: ${HF_TOKEN:-}
     volumes:
-      - hf-cache:/home/readflow/.cache/huggingface
       # Rendered audio: kept until the user purges it, so it must
       # outlive the container.
       - media:/rendered-audio
-    # PyTorch's shared-memory transport uses /dev/shm, whose container default
-    # is 64 MB. Same rootless-friendly 2 GB as compose.yml; no `ipc: host`.
-    shm_size: "2gb"
     expose:
       - "8000"
     healthcheck:
@@ -100,6 +126,5 @@ services:
       retries: 3
 
 volumes:
-  hf-cache:
   media:
   pgdata:

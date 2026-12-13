@@ -1,31 +1,21 @@
 SHELL := /bin/bash
 UV_CACHE_DIR := /tmp/readflow-uv-cache
 
-.PHONY: install install-cpu install-cuda install-cuda-sdpa dev test-web test-server test-e2e test test-fast test-db lint lint-fix typecheck test-real-model \
+.PHONY: install install-models dev test-web test-server test-e2e test test-fast test-db lint lint-fix typecheck test-real-model \
         db-up db-down db-reset migrate probe \
-        cuda-install docker-build docker-build-flash docker-build-cpu docker-build-all \
+        docker-build docker-build-cpu docker-build-all \
         docker-run docker-run-cpu docker-logs docker-down docker-smoke docker-clean
 
 # ── Setup ─────────────────────────────────────
-# Bun owns the frontend and uv owns the backend. `install` is the portable CPU
-# profile; use the explicit CUDA target on a supported NVIDIA workstation.
+# Bun owns the frontend and uv owns the backend. Inference dependencies live in
+# the separately pinned audio.cpp container, not in the ReadFlow API venv.
 
-install: install-cpu
-
-install-cpu:
+install:
 	cd web && bun install --frozen-lockfile
-	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --group dev --extra cpu
+	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --group dev
 
-# Native CUDA setup uses the locked CUDA Torch profile plus the official
-# prebuilt flash-attn wheel. It never invokes a local CUDA compiler.
-install-cuda:
-	cd web && bun install --frozen-lockfile
-	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --group dev --extra cuda --extra flash
-
-# Useful for diagnosing a compatible NVIDIA system without FlashAttention.
-install-cuda-sdpa:
-	cd web && bun install --frozen-lockfile
-	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --group dev --extra cuda
+install-models:
+	deploy/audio-cpp/install-models.sh
 
 # ── Local development ─────────────────────────
 # scripts/dev.sh is the one-command local stack (uvicorn --reload + Vite).
@@ -143,13 +133,7 @@ typecheck:
 	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) uv run --no-sync pyright
 
 test-real-model:
-	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --group dev --extra cuda --extra flash
-	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) READFLOW_ENABLE_REAL_MODEL_TESTS=1 uv run --no-sync pytest -m real_model
-
-# ── CUDA / flash-attn (native install) ────────
-# The CUDA + flash profiles are official locked wheels for Linux x86-64 /
-# CPython 3.12 / Torch 2.9 / CUDA 12.8. No system CUDA compiler is required.
-cuda-install: install-cuda
+	cd server && UV_CACHE_DIR=$(UV_CACHE_DIR) READFLOW_ENABLE_REAL_MODEL_TESTS=1 uv run --no-sync pytest -m audio_cpp
 
 # ── Containers ─────────────────────────────────
 # Engine auto-detects docker, then podman. Override: `make docker-build ENGINE=podman`.
@@ -162,21 +146,15 @@ REGISTRY ?= ghcr.io/tychart
 IMAGE_TAG ?= latest
 
 # Build locally, tagged exactly like the published images so compose resolves
-# them without pulling. `$(COMPOSE) up -d --build` does the same from compose.yml.
+# them without pulling. The API is always CPU-only; audio.cpp owns inference.
 docker-build:
-	$(ENGINE) build --target cuda -t $(REGISTRY)/readflow-api:$(IMAGE_TAG) -f server/Dockerfile server
+	$(ENGINE) build -t $(REGISTRY)/readflow-api:$(IMAGE_TAG) -f server/Dockerfile server
 	$(ENGINE) build -t $(REGISTRY)/readflow-web:$(IMAGE_TAG) -f web/Dockerfile web
 
-# flash-attn is a prebuilt wheel now, so this takes minutes, not an hour.
-docker-build-flash:
-	$(ENGINE) build --target cuda --build-arg INSTALL_FLASH_ATTN=1 \
-		-t $(REGISTRY)/readflow-api:$(IMAGE_TAG)-flash -f server/Dockerfile server
+# Compatibility alias for existing operator commands.
+docker-build-cpu: docker-build
 
-# CPU-only api image (no NVIDIA runtime needed).
-docker-build-cpu:
-	$(ENGINE) build --target cpu -t $(REGISTRY)/readflow-api:$(IMAGE_TAG)-cpu -f server/Dockerfile server
-
-docker-build-all: docker-build docker-build-flash docker-build-cpu
+docker-build-all: docker-build
 
 # Start the GPU stack. Add ARGS=--build to build from this checkout.
 docker-run:
@@ -199,6 +177,4 @@ docker-smoke:
 
 docker-clean:
 	-$(ENGINE) rmi $(REGISTRY)/readflow-api:$(IMAGE_TAG) \
-		$(REGISTRY)/readflow-api:$(IMAGE_TAG)-flash \
-		$(REGISTRY)/readflow-api:$(IMAGE_TAG)-cpu \
 		$(REGISTRY)/readflow-web:$(IMAGE_TAG)

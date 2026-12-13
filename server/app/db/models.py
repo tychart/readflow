@@ -38,13 +38,32 @@ class User:
     created_at: float = field(default_factory=utc_now)
     # Last model/voice picked in the create-job form, so the form can open with
     # the user's own choice instead of the global default. `None` means "never
-    # chosen" and the form falls back to the resident (GPU) choice.
+    # chosen" and the form falls back to the scheduler's affinity hint.
     preferred_model_id: str | None = None
     preferred_voice_id: str | None = None
     # How far the skip controls move, per user (so the same account behaves the
     # same on every device). Seconds; kept in step with the player's clamps.
     skip_back_seconds: int = 10
     skip_forward_seconds: int = 10
+
+
+@dataclass(slots=True)
+class CustomVoice:
+    """An account-owned reference voice.
+
+    The WAV path is derived from ``(user_id, id)`` under the configured media
+    root and is intentionally not persisted.
+    """
+
+    id: str
+    user_id: str
+    display_name: str
+    reference_text: str
+    reference_audio_bytes: int
+    reference_audio_seconds: float
+    description: str | None = None
+    created_at: float = field(default_factory=utc_now)
+    updated_at: float = field(default_factory=utc_now)
 
 
 @dataclass(slots=True)

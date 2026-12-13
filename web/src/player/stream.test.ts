@@ -236,7 +236,7 @@ describe("ensureStreamAhead", () => {
     await ensureStreamAhead();
 
     const state = usePlayerStore.getState();
-    expect(getJob).not.toHaveBeenCalled();
+    expect(getJob).toHaveBeenCalledWith("job-1");
     expect(state.chapters[0].chunks).toHaveLength(3);
     expect(state.manifest?.chunks).toHaveLength(3);
   });

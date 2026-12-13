@@ -121,7 +121,7 @@ def create_app() -> FastAPI:
                 await scheduler_task
             except asyncio.CancelledError:
                 pass
-        await services.model_manager.unload()
+        await services.provider.aclose()
         await services.database.close()
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)

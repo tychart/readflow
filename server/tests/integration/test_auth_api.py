@@ -213,7 +213,7 @@ async def test_admin_routes_require_an_admin(app, services) -> None:
             ("/api/admin/queue", "GET"),
             ("/api/admin/state", "GET"),
             ("/api/admin/backup", "GET"),
-            ("/api/admin/model/evict", "POST"),
+            ("/api/admin/model/reset", "POST"),
         ]:
             response = await reader_client.request(method, path)
             assert response.status_code == 403, f"{method} {path} let a non-admin in"

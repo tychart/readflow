@@ -61,7 +61,7 @@ class JobManager:
     def __init__(self, database: Database, *, user_id: str | None = DEFAULT_USER_ID) -> None:
         self._db = database
         # `None` means system scope: the scheduler, which serves every user's
-        # jobs because one GPU does. A request handler is never constructed with
+        # jobs through one queue. A request handler is never constructed with
         # None (see `app.core.user_services`).
         self._user_id = user_id
 
@@ -96,8 +96,8 @@ class JobManager:
     async def _require_chunk_job(self, uow: UnitOfWork, job_id: str) -> Job:
         """A job the worker can still write to, including one in the trash.
 
-        Trashing stops *new* dispatch, but a batch already on the GPU may come
-        back; writing its audio keeps a restored job consistent. A purged job is
+        Trashing stops *new* dispatch, but an inference request already in flight
+        may return; writing its audio keeps a restored job consistent. A purged job is
         genuinely gone and still raises.
         """
         job = await self._load_job(uow, job_id, include_deleted=True)
@@ -147,8 +147,8 @@ class JobManager:
 
         This is the scheduler's read model: one call replaces the per-chunk
         aggregate loads that used to dominate a tick. It sees other users' jobs
-        because one GPU serves the whole machine, so it must stay out of request
-        handlers.
+        because one scheduler serves the whole machine, so it must stay out of
+        request handlers.
         """
         async with self._db.transaction() as uow:
             return await uow.jobs.summaries_all(include_deleted=include_deleted)
@@ -553,9 +553,8 @@ class JobManager:
 
         Exactly one place decides this, so the transitions cannot drift. It is
         what keeps a job from sitting in `RENDERING` with nothing in flight —
-        the reader and the admin queue both read `rendering` as "the GPU is
-        working on this", and a failed batch or a batch the worker shrank used
-        to leave the status there forever.
+        the reader and admin queue both read `rendering` as "inference is working
+        on this", and a failed request used to leave the status there forever.
 
         Pause and the terminal states are never rewritten here: pause is sticky,
         and a completed/failed job is only revived by an explicit action.

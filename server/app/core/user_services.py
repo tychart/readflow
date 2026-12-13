@@ -2,8 +2,8 @@
 
 Three scopes exist in this application, and they must not blur:
 
-- **System scope** — the scheduler and the worker, constructed once at startup.
-  They see every user's jobs because one GPU serves the whole machine.
+- **System scope** — the scheduler and worker, constructed once at startup.
+  They see every user's jobs because one inference queue serves the machine.
 - **User scope** — everything reachable from a request. Built here, bound to the
   authenticated user at construction, so a foreign id is indistinguishable from
   a missing one and a handler cannot accidentally query across users.
@@ -26,6 +26,7 @@ from app.jobs.manager import JobManager
 from app.library.progress_service import ProgressService
 from app.library.service import LibraryService
 from app.users.preferences import UserPreferencesService
+from app.voices.service import VoiceService
 
 
 @dataclass(slots=True)
@@ -36,6 +37,7 @@ class UserServices:
     library: LibraryService
     progress: ProgressService
     preferences: UserPreferencesService
+    voices: VoiceService
 
     @property
     def user_id(self) -> str:
@@ -60,4 +62,10 @@ def build_user_services(app_services: AppServices, user: User) -> UserServices:
             estimated_chars_per_second=app_services.settings.runtime.estimated_chars_per_second,
         ),
         preferences=UserPreferencesService(database, user_id=user.id),
+        voices=VoiceService(
+            database,
+            app_services.voice_store,
+            app_services.settings,
+            user_id=user.id,
+        ),
     )

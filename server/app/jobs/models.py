@@ -61,12 +61,8 @@ class ModelState(StrEnum):
     LOADING = "loading"
     WARM_IDLE = "warm_idle"
     BUSY = "busy"
-    EVICTING = "evicting"
-    NOT_ENOUGH_VRAM = "not_enough_vram"
-    # A load or synthesis failed in a way the provider cannot recover from by
-    # itself (timeout, executor hang, non-VRAM load error). Scheduling pauses
-    # until the provider is reset — automatically after `dispatch_stall_seconds`,
-    # or immediately from Admin.
+    # A request failed ambiguously. Scheduling pauses until the local HTTP
+    # adapter is reset by the provider-recovery backoff or from Admin.
     ERROR = "error"
 
 

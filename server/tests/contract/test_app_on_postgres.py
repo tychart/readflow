@@ -38,7 +38,7 @@ async def _fresh_database() -> PostgresDatabase:
         await connection.execute(
             text(
                 "TRUNCATE users, sessions, folders, jobs, job_sources, chunks, "
-                "job_progress, trash_entries RESTART IDENTITY CASCADE"
+                "job_progress, trash_entries, custom_voices RESTART IDENTITY CASCADE"
             )
         )
     async with database.transaction() as uow:

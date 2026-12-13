@@ -13,18 +13,15 @@ class MemoryStats(BaseModel):
     """All sizes are MiB, despite the historical API's `_mb` suffix.
 
     RAM usage excludes reclaimable cache (total minus available). Process RAM
-    is the API server's RSS, not a sum of child/shared resident pages. GPU usage
-    is device-wide on CUDA device 0 (CUDA-usable capacity, excluding memory
-    reserved by the driver/firmware); PyTorch's allocator figures are separate
-    and do not include CUDA context/driver or non-PyTorch allocations.
+    is the API server's RSS, not a sum of child/shared resident pages. Optional
+    GPU values are device-wide readings; `None` means the provider cannot
+    observe the separately managed inference device.
     """
 
     device: str
     vram_total_mb: int | None = None
     vram_used_mb: int | None = None
     vram_free_mb: int | None = None
-    vram_allocated_mb: int | None = None
-    vram_reserved_mb: int | None = None
     ram_total_mb: int
     ram_available_mb: int
     ram_used_mb: int

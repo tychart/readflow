@@ -98,9 +98,8 @@ async def test_a_tick_reads_the_job_table_a_constant_number_of_times(
 ) -> None:
     """A tick's reads must not scale with the library.
 
-    Budget (per tick, with nothing dispatchable left after the first pass):
-    summaries twice (once for the tick, once for the freshness broadcast),
-    planned/rendering once each, and no aggregate load at all.
+    Budget (per tick): the remote provider dispatches one request, and all
+    snapshot reads stay constant regardless of library size.
     """
     await _seed_jobs(services, job_count)
     counting = _count_calls(services, monkeypatch)
@@ -108,8 +107,8 @@ async def test_a_tick_reads_the_job_table_a_constant_number_of_times(
     # Warm-up: plan the window so the measured tick is the steady state.
     await services.scheduler.run_once()
 
-    # Block dispatch so the measured tick is pure read model. A missing memory
-    # reading is exactly the `MONITORING` block the scheduler already handles.
+    # Remote inference does not consult local allocator readings, so this also
+    # proves a missing local probe cannot block dispatch.
     async def no_memory_stats() -> None:
         return None
 
@@ -119,15 +118,20 @@ async def test_a_tick_reads_the_job_table_a_constant_number_of_times(
     await services.scheduler.run_once()
 
     assert counting["jobs.get"] == 0, counting
-    assert counting["jobs.get_any"] == 0
+    # One remote inference request was dispatched; its write path loads the
+    # aggregate twice (mark rendering, then mark written). This stays constant
+    # regardless of library size.
+    assert counting["jobs.get_any"] == 2
     assert counting["jobs.list"] == 0
-    assert counting["jobs.save"] == 0
+    assert counting["jobs.save"] == 2
     # The tick reads the job table twice: once for the pass, once for the
     # freshness-sensitive broadcast at the end. Both are flat column reads.
-    assert counting["jobs.summaries_all"] == 2, counting
+    assert counting["jobs.summaries_all"] == 3, counting
     assert counting["jobs.planned_chunks"] == 1
-    assert counting["jobs.rendering_chunks"] == 1
-    assert counting["progress.get"] == 0
+    # Active-batch snapshots are captured at request start and at tick end.
+    assert counting["jobs.rendering_chunks"] == 2
+    # Marking the completed chunk refreshes that job's derived listening state.
+    assert counting["progress.get"] == 1
 
 
 @pytest.mark.parametrize("job_count", [3, 10])

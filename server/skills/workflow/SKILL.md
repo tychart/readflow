@@ -1,113 +1,107 @@
 ---
 name: readflow-workflow
-description: "Execute ReadFlow development workflow: test, lint, typecheck, real-model verification, and Docker workflows. USE FOR: verify changes before committing, run the full fast suite, run targeted checks, validate with real Qwen model, build Docker image. DO NOT USE FOR: running the dev servers, managing voices, or debugging playback — see AGENTS.md for those."
+description: "Execute ReadFlow development workflow: tests, Biome/Ruff linting, type checks, audio.cpp integration verification, model installation, and container checks. USE FOR: verifying changes before committing, running targeted checks, exercising real inference, or building deployment images. DO NOT USE FOR: running the dev servers or debugging playback — see AGENTS.md for those."
 license: MIT
 metadata:
   author: readflow-team
-  version: "1.0.0"
+  version: "2.0.0"
   repo: readflow
 ---
 
 # ReadFlow Workflow Skill
 
-This skill defines the standard verification and build workflows for ReadFlow.
-Future agents should run the appropriate subset of checks before marking changes as complete.
+Run commands from the repository root. Use bun for JavaScript/TypeScript and uv
+for Python; do not add npm or pip-managed parallel environments.
 
-## Pre-Execution Requirements
+## Fast verification
 
-> **MANDATORY: Before running any command, confirm you are in the repository root** (`readflow/`).
-> All Makefile targets assume this working directory.
-
-## Fast Verification (always run)
-
-Run these after **any** meaningful change to backend or frontend code.
+Run these after meaningful changes:
 
 | Target | Command | What it does |
-|--------|---------|--------------|
-| `test` | `make test` | Runs `test-web` + `test-server` (TypeScript vitest + pytest with fake provider) |
-| `lint` | `make lint` | ESLint (web), ruff check + ruff format (server) |
-| `typecheck` | `make typecheck` | TypeScript strict check + Pyright |
+|---|---|---|
+| `test` | `make test` | Vitest plus the mocked Python suite |
+| `lint` | `make lint` | Biome format/lint/import checks plus Ruff |
+| `typecheck` | `make typecheck` | All TypeScript projects plus Pyright |
+| `test-e2e` | `make test-e2e` | Playwright browser suite |
 
-**Expected order:** `make test` → `make lint` → `make typecheck`
+For frontend changes, `cd web && bun run lint` is mandatory before reporting the
+work complete. Start with `make test-web` or `make test-server` when a targeted
+feedback loop is useful, then run the full relevant gates.
 
-## Targeted Checks
+## Database verification
 
-When you know exactly what changed, you can run only the relevant subset.
+`make test-db` starts the development Postgres service, applies migrations, and
+runs the adapter and migration contracts. Use it for schema, repository,
+transaction, auth, job, library, progress, preference, or custom-voice changes.
 
-| Target | Command | When to use |
-|--------|---------|-------------|
-| `test-web` | `make test-web` | Only frontend changes |
-| `test-server` | `make test-server` | Only backend changes |
+## Real audio.cpp verification
 
-## Real-Model Verification (opt-in)
+`make test-real-model` selects the gated `audio_cpp` integration test. It expects
+a reachable audio.cpp service at `READFLOW_AUDIO_CPP_URL` (default
+`http://127.0.0.1:8083`) with the configured model registry and voice files
+available to ReadFlow. CUDA and model lifecycle belong to audio.cpp, not the
+ReadFlow Python environment.
 
-Only run when CUDA is available (`torch.cuda.is_available()` must be `True`).
+The test makes a real HTTP synthesis request and validates the returned WAV. It
+does not import Torch or Qwen into the API process.
+
+## Model packages
+
+`make install-models` runs the idempotent installer backed by:
+
+- `deploy/audio-cpp/models.lock` — package URLs and SHA-256 digests
+- `deploy/audio-cpp/install-models.sh` — download, verification, and atomic install
+- `deploy/audio-cpp/server.json` — the explicit runtime registry for all four models
+
+Never treat a models directory as registration by itself; audio.cpp must receive
+the checked-in registry. Never silently substitute a different package when a
+locked artifact is unavailable.
+
+## Containers
+
+The production boundary is three images/services: CPU-only ReadFlow API, web,
+and separately managed audio.cpp inference. `compose.yml` is the GPU stack and
+`compose.cpu.yml` selects the audio.cpp CPU image. Both keep audio.cpp private.
 
 | Target | Command | What it does |
-|--------|---------|--------------|
-| `test-real-model` | `make test-real-model` | Runs real-Qwen gated tests (synthesis, prompt creation, manifest, segments) |
+|---|---|---|
+| `docker-build` | `make docker-build` | Builds the CPU-only API and web images |
+| `docker-run` | `make docker-run` | Starts the GPU audio.cpp stack |
+| `docker-run-cpu` | `make docker-run-cpu` | Starts the CPU audio.cpp stack |
+| `docker-smoke` | `make docker-smoke` | Checks the built ReadFlow images and migrations |
+| `docker-logs` / `docker-down` | `make docker-logs` / `make docker-down` | Inspect or stop the stack |
+| `docker-clean` | `make docker-clean` | Removes local ReadFlow images |
 
-**Prerequisite:** `READFLOW_ENABLE_REAL_MODEL_TESTS=1` is set, GPU visible.
+`docker-build-cpu` and `docker-build-all` remain compatibility aliases for the
+single API build; there are no CUDA or FlashAttention ReadFlow API variants.
 
-## Container Build (production)
+For deployment edits, also validate the rendered Compose and Quadlet units:
 
-Two images (api + web) run together via `compose.yml`. The api comes in three
-variants: CUDA/SDPA (default), `-flash` (prebuilt flash-attn wheel), and `-cpu`.
-None of them compile flash-attn — it comes from a prebuilt wheel — so every build
-is minutes, not an hour.
-
-`podman compose up -d --build` builds and runs from this checkout; no Makefile needed.
-The Make targets below are just convenience wrappers (they auto-detect docker then
-podman; override with `ENGINE=podman`, `REGISTRY=...`, or `IMAGE_TAG=...`).
-
-| Target | Command | What it does |
-|--------|---------|--------------|
-| `docker-build` | `make docker-build` | Builds the api (CUDA/SDPA) + web images locally |
-| `docker-build-flash` | `make docker-build-flash` | Builds the api image with flash-attn |
-| `docker-build-cpu` | `make docker-build-cpu` | Builds the CPU-only api image |
-| `docker-run` | `make docker-run` | `compose up -d`, serves the UI on port 8080 |
-| `docker-smoke` | `make docker-smoke` | Boots an api image (fake provider) and checks health + voices |
-| `docker-logs` / `docker-down` | `make docker-logs` / `make docker-down` | Tail logs / stop the stack |
-| `docker-clean` | `make docker-clean` | Removes the local images |
-
-**Note:** On Fedora 44+ (GCC 15+), use the containers — do **not** run `cuda-install` on the host.
-
-**Note:** `torch` is pinned to 2.9.0 so the prebuilt flash-attn wheel matches. If you bump
-it, confirm a matching flash-attn wheel exists first.
-
-## Workflow Checklist
-
-Use this as your default verification sequence:
-
+```bash
+podman compose -f compose.yml config >/dev/null
+podman compose -f compose.cpu.yml config >/dev/null
+QUADLET_UNIT_DIRS="$PWD/deploy/quadlet" \
+  /usr/lib/systemd/system-generators/podman-system-generator -user -dryrun
 ```
-1. Identify changed areas (server, web, or both)
-2. Run targeted tests (test-web or test-server)
-3. Run make test (full fast suite)
-4. Run make lint
-5. Run make typecheck
-6. (Optional) If CUDA available and you touched provider/scheduler logic → make test-real-model
-7. If changing deployment → make docker-build
-```
+
+## Default checklist
+
+1. Run focused tests while editing.
+2. Run `make test`.
+3. Run `make lint`.
+4. Run `make typecheck`.
+5. Run `make test-e2e` for frontend, playback, or API-contract changes.
+6. Run `make test-db` for persistent-storage changes.
+7. Run `make test-real-model` for provider or synthesis changes when audio.cpp is available.
+8. Validate Compose/Quadlets for deployment changes.
+9. Run `uv lock --check` and `git diff --check`.
 
 ## Caveats
 
-- `flash-attn` is optional. Provider falls back to SDPA when absent. Daily dev/test does not rebuild it.
-- Real-model tests fail immediately if `torch.cuda.is_available()` is `False` — check GPU visibility before assuming code is broken.
-- Server tests use `httpx.AsyncClient` + `ASGITransport`. Do not reintroduce `TestClient`.
-- Frontend URLs are relative (`/api/...`). Do not hardcode backend URLs.
-
-## Extending This Skill
-
-To add new workflow steps:
-
-1. Add a new `.PHONY` target to `Makefile`
-2. Add a row to the appropriate table above
-3. Update the Workflow Checklist if it is a commonly-needed step
-4. Add caveats if the new step has special requirements (env vars, prerequisites, etc.)
-
-Sub-skill references (future):
-
-| Sub-Skill | When to Use | Reference |
-|-----------|-------------|-----------|
-| **playback-debugging** | Fixing reader/player state bugs | `[playback-debugging](playback-debugging/SKILL.md)` |
-| **voice-management** | Adding/removing voices, updating ref files | `[voice-management](voice-management/SKILL.md)` |
+- ReadFlow dispatches one chunk per audio.cpp request; do not simulate batching
+  or enable experimental upstream parallel jobs.
+- ReadFlow does not manage remote model loading, unloading, GPU memory, or the
+  audio.cpp process.
+- Server tests use `httpx.AsyncClient` plus `ASGITransport`; do not reintroduce
+  FastAPI `TestClient`.
+- Frontend URLs stay relative (`/api/...`); the dev/reverse proxy owns routing.

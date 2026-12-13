@@ -106,29 +106,20 @@ function buildQueue(overrides: Partial<AdminQueue> = {}): AdminQueue {
 }
 
 const BASE_CONFIG: AdminConfig = {
-  device: "auto",
-  idle_unload_seconds: 300,
   max_prebuffer_seconds: 300,
   render_ahead_seconds: 0,
   up_next_prebuffer_seconds: 120,
   active_listener_timeout_seconds: 60,
   target_buffer_seconds: 60,
   plan_ahead_chunks: 16,
-  batch_candidates_small_model: [8, 7, 6, 5],
-  batch_candidates_large_model: [6, 5, 4, 3],
-  vram_soft_limit_mb: 9000,
-  vram_hard_limit_mb: 11000,
   chunk_max_attempts: 3,
-  model_load_timeout_seconds: 900,
   synthesis_timeout_seconds: 300,
-  dispatch_stall_seconds: 45,
   model_residency_batches: 10,
   voice_residency_batches: 3,
 };
 
 const BASE_SCHEDULER: SchedulerState = {
   queue_depth: 2,
-  batch_candidates: [8, 7, 6, 5],
   active_batch: null,
 };
 
@@ -374,7 +365,7 @@ test("a chunk in the rendering strip opens its details", async () => {
   expect(details.getByText(/Strip selection target/i)).toBeInTheDocument();
 });
 
-test("shows the predicted next batch when nothing is rendering", async () => {
+test("shows the predicted next request when nothing is rendering", async () => {
   mockFetch(
     buildQueue({
       next_batch: {
@@ -530,8 +521,6 @@ test("does not refetch when unrelated admin state changes", async () => {
       telemetry: {
         queue_depth: 2,
         model_state: "busy",
-        idle_deadline: null,
-        oom_count: 0,
         recent_batches: [],
         recent_events: [],
       },
@@ -600,8 +589,24 @@ test("reprocess edits text and voice, then calls the API", async () => {
   const calls = mockFetch(buildQueue());
   setStore({
     voices: [
-      { id: "suzy", display_name: "Suzy", description: null },
-      { id: "howard", display_name: "Howard", description: null },
+      {
+        id: "suzy",
+        display_name: "Suzy",
+        description: null,
+        kind: "builtin",
+        compatible_model_ids: ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"],
+        reference_audio_seconds: null,
+        created_at: null,
+      },
+      {
+        id: "howard",
+        display_name: "Howard",
+        description: null,
+        kind: "builtin",
+        compatible_model_ids: ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"],
+        reference_audio_seconds: null,
+        created_at: null,
+      },
     ],
   });
 

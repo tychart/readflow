@@ -10,31 +10,21 @@ function setAdminState(memory: AdminMemoryStats | null) {
   useAppStore.setState({
     adminState: {
       config: {
-        device: "auto",
-        idle_unload_seconds: 300,
         max_prebuffer_seconds: 300,
         render_ahead_seconds: 0,
         up_next_prebuffer_seconds: 120,
         active_listener_timeout_seconds: 60,
         target_buffer_seconds: 60,
         plan_ahead_chunks: 16,
-        batch_candidates_small_model: [8, 7, 6, 5, 4, 3, 2, 1],
-        batch_candidates_large_model: [6, 5, 4, 3, 2, 1],
-        vram_soft_limit_mb: 9000,
-        vram_hard_limit_mb: 11000,
         chunk_max_attempts: 3,
-        model_load_timeout_seconds: 900,
         synthesis_timeout_seconds: 300,
-        dispatch_stall_seconds: 45,
         model_residency_batches: 10,
         voice_residency_batches: 3,
       },
-      scheduler: { queue_depth: 1, batch_candidates: [8, 7, 6, 5] },
+      scheduler: { queue_depth: 1 },
       telemetry: {
         queue_depth: 1,
         model_state: "warm_idle",
-        idle_deadline: null,
-        oom_count: 0,
         recent_batches: [],
         recent_events: [],
       },
@@ -44,22 +34,14 @@ function setAdminState(memory: AdminMemoryStats | null) {
 }
 
 const EMPTY_CONFIG: AdminConfig = {
-  device: "cpu",
-  idle_unload_seconds: 300,
   max_prebuffer_seconds: 300,
   render_ahead_seconds: 0,
   up_next_prebuffer_seconds: 120,
   active_listener_timeout_seconds: 60,
   target_buffer_seconds: 60,
   plan_ahead_chunks: 16,
-  batch_candidates_small_model: [],
-  batch_candidates_large_model: [],
-  vram_soft_limit_mb: 0,
-  vram_hard_limit_mb: 0,
   chunk_max_attempts: 3,
-  model_load_timeout_seconds: 900,
   synthesis_timeout_seconds: 300,
-  dispatch_stall_seconds: 45,
   model_residency_batches: 10,
   voice_residency_batches: 3,
 };
@@ -67,7 +49,7 @@ const EMPTY_CONFIG: AdminConfig = {
 function makeAdminState(memory: AdminMemoryStats | null): AdminState {
   return {
     config: EMPTY_CONFIG,
-    scheduler: { queue_depth: 0, batch_candidates: [] },
+    scheduler: { queue_depth: 0 },
     telemetry: null,
     memory,
   };
@@ -77,8 +59,6 @@ const MEMORY: AdminMemoryStats = {
   device: "cuda",
   vram_total_mb: 24000,
   vram_used_mb: 8000,
-  vram_allocated_mb: 6000,
-  vram_reserved_mb: 8000,
   vram_free_mb: 16000,
   ram_total_mb: 32000,
   ram_available_mb: 16000,
@@ -92,8 +72,6 @@ const DIFFERENT_MEMORY: AdminMemoryStats = {
   device: "cuda",
   vram_total_mb: 24000,
   vram_used_mb: 12000,
-  vram_allocated_mb: 9000,
-  vram_reserved_mb: 12000,
   vram_free_mb: 12000,
   ram_total_mb: 32000,
   ram_available_mb: 12000,
@@ -149,8 +127,6 @@ describe("applyEvent — memory_stats", () => {
         telemetry: {
           queue_depth: 2,
           model_state: "busy",
-          idle_deadline: 1000,
-          oom_count: 0,
           recent_batches: [],
           recent_events: [],
         },
@@ -167,7 +143,7 @@ describe("applyEvent — memory_stats", () => {
 
     useAppStore.getState().applyEvent({
       type: "scheduler_state",
-      payload: { queue_depth: 5, batch_candidates: [8, 7, 6] },
+      payload: { queue_depth: 5 },
     });
 
     const state = useAppStore.getState();
@@ -190,7 +166,6 @@ describe("applyEvent — memory_stats", () => {
       type: "scheduler_state",
       payload: {
         queue_depth: 3,
-        batch_candidates: [8, 7],
         active_batch: activeBatch,
       },
     });
@@ -207,7 +182,6 @@ describe("applyEvent — memory_stats", () => {
       type: "scheduler_state",
       payload: {
         queue_depth: 1,
-        batch_candidates: [8],
         resident_model_id: "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         resident_voice_id: "howard",
         model_residency_batches: 10,
@@ -229,22 +203,14 @@ describe("applyEvent — memory_stats", () => {
     useAppStore.getState().applyEvent({
       type: "admin_config_updated",
       payload: {
-        device: "cpu",
-        idle_unload_seconds: 600,
         max_prebuffer_seconds: 300,
         render_ahead_seconds: 0,
         up_next_prebuffer_seconds: 120,
         active_listener_timeout_seconds: 60,
-        target_buffer_seconds: 60,
+        target_buffer_seconds: 90,
         plan_ahead_chunks: 16,
-        batch_candidates_small_model: [4, 3, 2, 1],
-        batch_candidates_large_model: [3, 2, 1],
-        vram_soft_limit_mb: 4000,
-        vram_hard_limit_mb: 6000,
         chunk_max_attempts: 3,
-        model_load_timeout_seconds: 900,
         synthesis_timeout_seconds: 300,
-        dispatch_stall_seconds: 45,
         model_residency_batches: 10,
         voice_residency_batches: 3,
       },
@@ -252,7 +218,7 @@ describe("applyEvent — memory_stats", () => {
 
     const state = useAppStore.getState();
     expect(state.adminState?.memory).toEqual(MEMORY);
-    expect(state.adminState?.config.device).toBe("cpu");
+    expect(state.adminState?.config.target_buffer_seconds).toBe(90);
   });
 
   it("preserves adminState.memory on model_state event", () => {

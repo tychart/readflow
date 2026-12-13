@@ -6,10 +6,12 @@ import {
   useRef,
 } from "react";
 import { ShadowAudio } from "../components/ShadowAudio";
+import { useAppBootstrap } from "../hooks/useAppBootstrap";
 import { useReaderSettings } from "../hooks/useReaderSettings";
 import { api } from "../lib/api";
 import { liveClient } from "../lib/live-client";
 import { useMediaSourcePlayer } from "../lib/media-source";
+import { useAppStore } from "../state/store";
 import { collectHeardChunkIndexes } from "./heard";
 import { loadJobIntoPlayer } from "./load";
 import {
@@ -24,7 +26,11 @@ import {
   usePlayerStore,
 } from "./player-store";
 import { chapterAtStreamSeconds, type PlaylistChapter } from "./playlist";
-import { ensureStreamAhead } from "./stream";
+import {
+  ensureStreamAhead,
+  refreshChapterChunks,
+  refreshLoadedChapters,
+} from "./stream";
 import { pausePlaybackIntent, resumePlayback } from "./transport";
 
 const PLAYBACK_SYNC_INTERVAL_MS = 3_000;
@@ -53,6 +59,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
   const playIntent = usePlayerStore((state) => state.playIntent);
   const readerSettings = useReaderSettings();
+  const lastEvent = useAppStore((state) => state.lastEvent);
+  const websocketStatus = useAppStore((state) => state.websocketStatus);
+  useAppBootstrap(chapters.some((chapter) => !chapter.isTerminal));
 
   const lastChapter = chapters.at(-1) ?? null;
   /**
@@ -293,6 +302,45 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (chapters.length === 0) return;
     void ensureStreamAhead();
   }, [chapters, currentTimeSeconds, readerSettings.continuousPlay]);
+
+  // Playback may live for hours without ReaderPage mounted. Keep its chapter
+  // manifests current from the same lightweight events the reader receives;
+  // media bytes still come from authenticated HTTP segment URLs.
+  const processedEventRef = useRef<typeof lastEvent>(null);
+  useEffect(() => {
+    if (
+      !lastEvent ||
+      (lastEvent.type !== "chunk_ready" &&
+        lastEvent.type !== "job_completed" &&
+        lastEvent.type !== "job_updated")
+    ) {
+      return;
+    }
+    if (processedEventRef.current === lastEvent) return;
+    processedEventRef.current = lastEvent;
+    const eventJob = lastEvent.payload.job;
+    // ReaderPage applies its richer event delta itself. The provider owns this
+    // reconciliation only when playback continues away from that document.
+    if (getViewedJobId() === eventJob.id) return;
+    const chapter = chapters.find((item) => item.jobId === eventJob.id);
+    if (!chapter) return;
+    void Promise.resolve().then(() => {
+      if (getViewedJobId() === eventJob.id) return;
+      const current = usePlayerStore
+        .getState()
+        .chapters.find((item) => item.jobId === eventJob.id);
+      if (current) void refreshChapterChunks(current).then(ensureStreamAhead);
+    });
+  }, [chapters, lastEvent]);
+
+  const previousSocketStatusRef = useRef(websocketStatus);
+  useEffect(() => {
+    const previous = previousSocketStatusRef.current;
+    previousSocketStatusRef.current = websocketStatus;
+    if (previous === "reconnecting" && websocketStatus === "open") {
+      void refreshLoadedChapters().then(ensureStreamAhead);
+    }
+  }, [websocketStatus]);
 
   useEffect(() => {
     const audio = audioRef.current;

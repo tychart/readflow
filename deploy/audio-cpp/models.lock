@@ -1,0 +1,5 @@
+# package_id  sha256  file
+qwen3_tts_0_6b_base_q8_0 c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637 qwen3-tts-12hz-0.6b-base-q8_0.gguf
+qwen3_tts_0_6b_base_bf16 b730cd6dfe549d7afd2b4735f57558744d5118db11ba0f7b8d2d42278cc431c7 qwen3-tts-12hz-0.6b-base-bf16.gguf
+qwen3_tts_1_7b_base_q8_0 92641a8022d521efd79a5db45e952589b3f2b781680f9abfcf26f075d37b86c6 qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf
+qwen3_tts_1_7b_base_bf16 db237375e0f04d10fd0ac0afc2855e6844fdcb04a7d471e8a4b6c36bdb6030d7 qwen3-tts-12hz-1.7b-base-bf16.gguf

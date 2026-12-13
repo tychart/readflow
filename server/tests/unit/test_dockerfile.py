@@ -1,88 +1,66 @@
-"""Guards for the api Dockerfile.
-
-These are structural checks on purpose. The failure they exist for is not
-theoretical: the `cuda` runtime stage shipped for months without an
-`ENTRYPOINT`, without `alembic.ini`/`alembic/` and without
-`docker-entrypoint.sh`, so the default GPU image (the one `compose.yml` deploys)
-started uvicorn against an unmigrated database while the CPU image was fine.
-A GPU build cannot run in CI, so the invariant is pinned here instead.
-"""
-
-from __future__ import annotations
-
-import re
+import json
 from pathlib import Path
 
-DOCKERFILE = Path(__file__).resolve().parents[2] / "Dockerfile"
+from app.synthesis.catalog import MODEL_DEFINITIONS
 
-_ENTRYPOINT = 'ENTRYPOINT ["/app/server/docker-entrypoint.sh"]'
-# A runtime image must contain every file the entrypoint and the app need.
-_REQUIRED_COPIES = (
-    "alembic.ini ./",
-    "alembic/ alembic/",
-    "docker-entrypoint.sh ./",
-    "voices/ voices/",
-)
-_STAGE = re.compile(r"^FROM\s+\S+\s+AS\s+(\S+)$", re.IGNORECASE)
+DOCKERFILE = Path(__file__).parents[2] / "Dockerfile"
+REPO_ROOT = Path(__file__).parents[3]
 
 
-def _stages() -> dict[str, list[str]]:
-    """Split the Dockerfile into `stage name -> instruction lines`."""
-    stages: dict[str, list[str]] = {}
-    current: str | None = None
-    for raw in DOCKERFILE.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        match = _STAGE.match(line)
-        if match and (name := match.group(1)) is not None:
-            current = name
-            stages[name] = []
-        elif current is not None:
-            stages[current].append(line)
-    return stages
+def dockerfile() -> str:
+    return DOCKERFILE.read_text()
 
 
-def _serving_stages(stages: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Runtime stages, identified by the uvicorn command they run."""
-    return {
-        name: lines
-        for name, lines in stages.items()
-        if any(line.upper().startswith("CMD") and "uvicorn" in line for line in lines)
+def test_api_image_is_cpu_only_and_has_one_runtime_stage():
+    content = dockerfile()
+    assert "FROM docker.io/library/ubuntu:24.04 AS runtime" in content
+    assert "nvidia" not in content.lower()
+    assert "cuda" not in content.lower()
+    assert "flash" not in content.lower()
+
+
+def test_runtime_can_migrate_before_it_serves():
+    content = dockerfile()
+    assert "COPY alembic.ini" in content
+    assert "COPY alembic ./alembic" in content
+    assert "COPY docker-entrypoint.sh" in content
+    assert 'ENTRYPOINT ["/app/docker-entrypoint.sh"]' in content
+
+
+def test_dependencies_install_before_source_copy():
+    content = dockerfile()
+    dependency_sync = content.index("uv sync --frozen --no-dev --no-install-project")
+    source_copy = content.index("COPY app ./app")
+    project_sync = content.index("uv sync --frozen --no-dev", dependency_sync + 1)
+    assert dependency_sync < source_copy < project_sync
+
+
+def test_runtime_contains_voices_and_healthcheck():
+    content = dockerfile()
+    assert "COPY voices ./voices" in content
+    assert "HEALTHCHECK" in content
+    assert "127.0.0.1:8000/health" in content
+
+
+def test_audio_cpp_deployments_register_the_public_model_catalog():
+    config_path = REPO_ROOT / "deploy/audio-cpp/server.json"
+    config = json.loads(config_path.read_text())
+
+    assert config["lazy_load"] is True
+    assert config["max_loaded_models"] == 1
+    assert config["idle_unload_ms"] == 300_000
+    assert {model["id"] for model in config["models"]} == {
+        model.remote_id for model in MODEL_DEFINITIONS
     }
+    assert all(model["family"] == "qwen3_tts" for model in config["models"])
+    assert all(model["path"].startswith("/models/") for model in config["models"])
 
+    for compose_name in ("compose.yml", "compose.cpu.yml"):
+        compose = (REPO_ROOT / compose_name).read_text()
+        assert "--config" in compose
+        assert "./deploy/audio-cpp/server.json:/etc/audio-cpp/server.json:ro,Z" in compose
 
-def _copy_destinations(lines: list[str]) -> set[str]:
-    return {line.split()[-1] for line in lines if line.startswith("COPY")}
-
-
-def test_both_runtime_stages_exist() -> None:
-    assert set(_serving_stages(_stages())) == {"cpu", "cuda"}
-
-
-def test_every_runtime_stage_can_migrate_before_it_serves() -> None:
-    for name, lines in _serving_stages(_stages()).items():
-        body = "\n".join(lines)
-        assert _ENTRYPOINT in body, f"{name} stage has no migration entrypoint"
-        for required in _REQUIRED_COPIES:
-            assert required in body, f"{name} stage is missing `COPY {required}`"
-        # Rendered media and the HF cache are volumes, so the container must not
-        # need to write as root for anything else.
-        assert "USER readflow" in body, f"{name} stage never drops to the app user"
-
-
-def test_runtime_stages_contain_the_same_files() -> None:
-    """The two stages differ only by base image, so a COPY cannot go missing."""
-    runtime = _serving_stages(_stages())
-    assert _copy_destinations(runtime["cpu"]) == _copy_destinations(runtime["cuda"])
-
-
-def test_dependencies_install_before_the_source_is_copied() -> None:
-    """A Python edit must not invalidate the multi-gigabyte torch layer."""
-    stages = _stages()
-    for name in ("builder", "builder-cpu"):
-        lines = stages[name]
-        sync = next(i for i, line in enumerate(lines) if "uv sync" in line)
-        copy_app = next(i for i, line in enumerate(lines) if line.startswith("COPY app/"))
-        assert "--no-install-project" in lines[sync]
-        assert sync < copy_app, f"{name} installs dependencies after copying the source"
+    quadlet = (REPO_ROOT / "deploy/quadlet/readflow-audio-cpp.container").read_text()
+    assert "--config /etc/audio-cpp/server.json" in quadlet
+    assert "%h/readflow/deploy/audio-cpp/server.json" in quadlet
+    assert "%h/readflow/data/audio-cpp-models:/models:ro,Z" in quadlet

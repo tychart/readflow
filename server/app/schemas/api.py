@@ -97,10 +97,29 @@ class CreateJobResponse(BaseModel):
     job: JobDetailResponse
 
 
+class ModelResponse(BaseModel):
+    id: str
+    display_name: str
+    description: str
+    size: str
+    precision: str
+    warnings: list[str] = Field(default_factory=list)
+    is_default: bool = False
+
+
 class VoiceResponse(BaseModel):
     id: str
     display_name: str
     description: str | None
+    kind: Literal["builtin", "custom"] = "builtin"
+    compatible_model_ids: list[str] = Field(default_factory=list)
+    reference_audio_seconds: float | None = None
+    created_at: str | None = None
+
+
+class CustomVoiceUpdateRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
 
 
 class UpdateVoiceRequest(BaseModel):
@@ -152,77 +171,62 @@ class RenderToEndRequest(BaseModel):
 
 
 class AdminConfigResponse(BaseModel):
-    device: str
-    idle_unload_seconds: int
+    """Queue-policy controls owned by ReadFlow.
+
+    audio.cpp owns its device, model memory, request concurrency and idle unload
+    policy, so none of those deployment settings are exposed here.
+    """
+
     max_prebuffer_seconds: int
     target_buffer_seconds: int
     up_next_prebuffer_seconds: int
     render_ahead_seconds: int
     active_listener_timeout_seconds: float
     plan_ahead_chunks: int
-    batch_candidates_small_model: list[int]
-    batch_candidates_large_model: list[int]
-    vram_soft_limit_mb: int
-    vram_hard_limit_mb: int
     chunk_max_attempts: int
-    model_load_timeout_seconds: float
     synthesis_timeout_seconds: float
-    dispatch_stall_seconds: float
     model_residency_batches: int
     voice_residency_batches: int
 
 
 class AdminConfigUpdateRequest(BaseModel):
-    # Admin knobs have near-identical names (vram_soft/hard, target/max buffer);
-    # a typo used to be dropped silently, so the operator saw a 200 and no change.
+    # A typo must be rejected rather than returning 200 without changing state.
     model_config = ConfigDict(extra="forbid")
 
-    device: str | None = None
-    idle_unload_seconds: int | None = None
     max_prebuffer_seconds: int | None = None
     target_buffer_seconds: int | None = None
     up_next_prebuffer_seconds: int | None = None
     render_ahead_seconds: int | None = None
     active_listener_timeout_seconds: float | None = None
     plan_ahead_chunks: int | None = None
-    batch_candidates_small_model: list[int] | None = None
-    batch_candidates_large_model: list[int] | None = None
-    vram_soft_limit_mb: int | None = None
-    vram_hard_limit_mb: int | None = None
     chunk_max_attempts: int | None = None
-    model_load_timeout_seconds: float | None = None
     synthesis_timeout_seconds: float | None = None
-    dispatch_stall_seconds: float | None = None
     model_residency_batches: int | None = None
     voice_residency_batches: int | None = None
 
 
 class QueueBatch(BaseModel):
-    """One synthesis batch: chunks that share a model/language/voice group.
+    """Compatibility shape for one synthesis request and its single chunk.
 
-    `started_at` is only set for the batch currently being rendered; the
-    predicted next batch leaves it `None`.
+    `started_at` is set only for the request currently being rendered; the
+    predicted next request leaves it `None`.
     """
 
     chunk_count: int
     model_id: str | None = None
     language: str | None = None
     voice_id: str | None = None
-    # ISO-8601 instant (`...Z`); only set for the batch in flight.
+    # ISO-8601 instant (`...Z`); only set for the request in flight.
     started_at: str | None = None
 
 
 class SchedulerStateResponse(BaseModel):
     queue_depth: int
-    batch_candidates: list[int]
-    # Present while a batch is rendering so the admin queue view can go live
+    # Present while a request is rendering so the admin queue view can go live
     # without polling. The full queue detail is fetched over HTTP.
     active_batch: QueueBatch | None = None
-    # Measured marginal allocated VRAM per rendered chunk, used to size batches
-    # against the soft limit. None until the first batch completes.
-    vram_per_chunk_mb: float | None = None
-    # Model/voice the scheduler is currently committed to. Changing model is an
-    # expensive GPU reload, so new jobs on a different model wait their turn.
+    # Model/voice request affinity currently preferred by the scheduler. This
+    # does not claim that audio.cpp has either one loaded.
     resident_model_id: str | None = None
     resident_voice_id: str | None = None
     model_residency_batches: int = 10
@@ -234,7 +238,7 @@ class SchedulerStateResponse(BaseModel):
     last_tick_at: str | None = None
     last_error: str | None = None
     consecutive_errors: int = 0
-    # Set while dispatch is intentionally paused (e.g. the VRAM hard limit).
+    # Set while dispatch is intentionally paused by a provider failure.
     warning: str | None = None
 
 
@@ -333,10 +337,10 @@ class AdminStateResponse(BaseModel):
 
 
 class RuntimeStatusResponse(BaseModel):
-    """Lightweight, public view of what the GPU is currently committed to.
+    """Lightweight authenticated view of the scheduler's request affinity.
 
-    The create-job form and the reader use this to default to the resident
-    model/voice and to explain why a job on a different model is waiting.
+    The create-job form and reader use it as an advisory default and to explain
+    why a different model may wait. It does not expose remote load state.
     """
 
     resident_model_id: str | None = None

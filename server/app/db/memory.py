@@ -30,8 +30,9 @@ from app.core.identity import (
     DEFAULT_USER_USERNAME,
 )
 from app.core.time import utc_now
-from app.db.models import Session, User
+from app.db.models import CustomVoice, Session, User
 from app.db.protocols import (
+    CustomVoiceRepository,
     FolderRepository,
     JobRepository,
     JobSourceRepository,
@@ -157,6 +158,66 @@ class MemorySessionRepository:
 
     async def list_for_user(self, user_id: str) -> list[Session]:
         return [row for row in self._table.values() if row.user_id == user_id]
+
+
+class MemoryCustomVoiceRepository:
+    def __init__(
+        self,
+        rows: dict[object, CustomVoice],
+        jobs: dict[object, Job],
+        journal: Journal,
+    ) -> None:
+        self._table: _RowTable[CustomVoice] = _RowTable(
+            rows, journal, key=lambda voice: voice.id, label="Custom voice"
+        )
+        self._jobs = jobs
+
+    async def add(self, voice: CustomVoice) -> None:
+        if any(
+            row.user_id == voice.user_id
+            and row.display_name.casefold() == voice.display_name.casefold()
+            for row in self._table.values()
+        ):
+            raise ValueError("A custom voice with this name already exists")
+        self._table.add(voice)
+
+    async def save(self, voice: CustomVoice) -> None:
+        if any(
+            row.id != voice.id
+            and row.user_id == voice.user_id
+            and row.display_name.casefold() == voice.display_name.casefold()
+            for row in self._table.values()
+        ):
+            raise ValueError("A custom voice with this name already exists")
+        self._table.save(voice)
+
+    async def get(self, user_id: str, voice_id: str) -> CustomVoice | None:
+        voice = self._table.get(voice_id)
+        return voice if voice is not None and voice.user_id == user_id else None
+
+    async def get_any(self, voice_id: str) -> CustomVoice | None:
+        return self._table.get(voice_id)
+
+    async def list(self, user_id: str) -> list[CustomVoice]:
+        return sorted(
+            (voice for voice in self._table.values() if voice.user_id == user_id),
+            key=lambda voice: (voice.display_name.casefold(), voice.id),
+        )
+
+    async def delete(self, user_id: str, voice_id: str) -> None:
+        if await self.get(user_id, voice_id) is not None:
+            self._table.delete(voice_id)
+
+    async def usage_count(self, user_id: str, voice_id: str) -> int:
+        return sum(
+            1
+            for job in self._jobs.values()
+            if job.user_id == user_id
+            and (
+                job.voice_id == voice_id
+                or any(chunk.voice_id == voice_id and not chunk.deprecated for chunk in job.chunks)
+            )
+        )
 
 
 class MemoryFolderRepository:
@@ -415,6 +476,7 @@ class MemoryUnitOfWork:
         self,
         users: dict[object, User],
         sessions: dict[object, Session],
+        voices: dict[object, CustomVoice],
         folders: dict[object, Folder],
         jobs: dict[object, Job],
         sources: dict[object, str],
@@ -424,6 +486,9 @@ class MemoryUnitOfWork:
         self._journal: Journal = []
         self.users: UserRepository = MemoryUserRepository(users, self._journal)
         self.sessions: SessionRepository = MemorySessionRepository(sessions, self._journal)
+        self.voices: CustomVoiceRepository = MemoryCustomVoiceRepository(
+            voices, jobs, self._journal
+        )
         self.folders: FolderRepository = MemoryFolderRepository(folders, self._journal)
         source_repository = MemoryJobSourceRepository(sources, self._journal)
         self.sources: JobSourceRepository = source_repository
@@ -468,6 +533,7 @@ class MemoryDatabase:
     def __init__(self, *, seed: bool = True) -> None:
         self._users: dict[object, User] = {}
         self._sessions: dict[object, Session] = {}
+        self._voices: dict[object, CustomVoice] = {}
         self._folders: dict[object, Folder] = {}
         self._jobs: dict[object, Job] = {}
         self._sources: dict[object, str] = {}
@@ -480,6 +546,7 @@ class MemoryDatabase:
         return MemoryUnitOfWork(
             self._users,
             self._sessions,
+            self._voices,
             self._folders,
             self._jobs,
             self._sources,

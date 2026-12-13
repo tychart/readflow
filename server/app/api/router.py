@@ -19,6 +19,7 @@ from app.api.library import build_library_router
 from app.api.mappers import job_detail_response, job_summaries_response
 from app.core.config import RuntimeConfig
 from app.core.services import AppServices
+from app.core.time import to_iso
 from app.core.user_services import UserServices, build_user_services
 from app.db.models import User
 from app.jobs.models import JobStatus
@@ -35,9 +36,11 @@ from app.schemas.api import (
     ChunkReprocessRequest,
     ChunkVersionRequest,
     CreateJobResponse,
+    CustomVoiceUpdateRequest,
     JobDetailResponse,
     JobManifestResponse,
     JobSummaryResponse,
+    ModelResponse,
     RenderToEndRequest,
     RuntimeStatusResponse,
     SchedulerStateResponse,
@@ -49,23 +52,19 @@ from app.schemas.api import (
     chunk_to_response,
     job_to_summary,
 )
-from app.synthesis.provider import ModelVRAMError
+from app.synthesis.catalog import MODEL_BY_ID, public_models
+from app.voices.catalog import VoiceNotFoundError
+from app.voices.service import VoiceConflictError, VoiceValidationError
 
-SUPPORTED_MODEL_IDS: set[str] = {
-    "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-    "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
-}
+VOICE_FORM_OVERHEAD_BYTES = 64 * 1024
 
 
 def _reject_unsupported_model(model_id: str) -> None:
-    if model_id in SUPPORTED_MODEL_IDS:
+    if model_id in MODEL_BY_ID:
         return
     raise HTTPException(
         status_code=400,
-        detail=(
-            f"Unsupported model '{model_id}'. Supported models: "
-            f"{', '.join(sorted(SUPPORTED_MODEL_IDS))}"
-        ),
+        detail=(f"Unsupported model '{model_id}'. Supported models: {', '.join(MODEL_BY_ID)}"),
     )
 
 
@@ -242,22 +241,14 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
     def admin_config_response(app_services: AppServices) -> AdminConfigResponse:
         runtime = app_services.settings.runtime
         return AdminConfigResponse(
-            device=runtime.device,
-            idle_unload_seconds=runtime.idle_unload_seconds,
             max_prebuffer_seconds=runtime.max_prebuffer_seconds,
             target_buffer_seconds=runtime.target_buffer_seconds,
             up_next_prebuffer_seconds=runtime.up_next_prebuffer_seconds,
             render_ahead_seconds=runtime.render_ahead_seconds,
             active_listener_timeout_seconds=runtime.active_listener_timeout_seconds,
             plan_ahead_chunks=runtime.plan_ahead_chunks,
-            batch_candidates_small_model=runtime.batch_candidates_small_model,
-            batch_candidates_large_model=runtime.batch_candidates_large_model,
-            vram_soft_limit_mb=runtime.vram_soft_limit_mb,
-            vram_hard_limit_mb=runtime.vram_hard_limit_mb,
             chunk_max_attempts=runtime.chunk_max_attempts,
-            model_load_timeout_seconds=runtime.model_load_timeout_seconds,
             synthesis_timeout_seconds=runtime.synthesis_timeout_seconds,
-            dispatch_stall_seconds=runtime.dispatch_stall_seconds,
             model_residency_batches=runtime.model_residency_batches,
             voice_residency_batches=runtime.voice_residency_batches,
         )
@@ -292,14 +283,16 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             raise HTTPException(status_code=400, detail="Provide text or a .txt upload")
         title = _read_form_text(form, "title")
         voice = _read_form_text(form, "voice_id") or app_services.settings.runtime.default_voice_id
-        try:
-            app_services.voice_registry.get_voice(voice)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         selected_model = (
             _read_form_text(form, "model_id") or app_services.settings.runtime.default_model_id
         )
         _reject_unsupported_model(selected_model)
+        try:
+            await app_services.voice_catalog.require_compatible(user.user_id, selected_model, voice)
+        except VoiceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             job = await user.jobs.create_job(
                 source_text=payload_text,
@@ -383,6 +376,12 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
 
         text = request.new_text if request.new_text is not None else chunk.text
         voice = request.new_voice_id if request.new_voice_id is not None else job.voice_id
+        try:
+            await app_services.voice_catalog.require_compatible(user.user_id, job.model_id, voice)
+        except VoiceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         # `add_versioned_chunk` also revives a completed/failed job: a reprocess
         # is real work the reader has to be told about.
@@ -613,12 +612,17 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         buffered stream via the bumped `audio_epoch`).
         """
         try:
-            app_services.voice_registry.get_voice(request.voice_id)
+            current = await user.jobs.get_job(job_id)
+            await app_services.voice_catalog.require_compatible(
+                user.user_id, current.model_id, request.voice_id
+            )
             job = await user.jobs.set_voice(
                 job_id, request.voice_id, rerender_written=request.rerender_written
             )
-        except KeyError as exc:
+        except (KeyError, VoiceNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         detail = await job_detail_response(user, job)
         await app_services.hub.send_to_user(
             job.user_id,
@@ -638,18 +642,148 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         # not leave its text behind.
         app_services.scheduler.forget_source(job_id)
 
+    @router.get("/models", response_model=list[ModelResponse])
+    async def list_models(
+        user: UserServices = Depends(user_services),
+    ) -> list[ModelResponse]:
+        del user
+        return [
+            ModelResponse(
+                id=model.id,
+                display_name=model.display_name,
+                description=model.description,
+                size=model.size,
+                precision=model.precision,
+                warnings=list(model.warnings),
+                is_default=model.is_default,
+            )
+            for model in public_models()
+        ]
+
     @router.get("/voices", response_model=list[VoiceResponse])
     async def list_voices(
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
     ) -> list[VoiceResponse]:
-        del user
+        voices = await app_services.voice_catalog.list_for_user(user.user_id)
         return [
             VoiceResponse(
-                id=voice.id, display_name=voice.display_name, description=voice.description
+                id=voice.id,
+                display_name=voice.display_name,
+                description=voice.description,
+                kind=voice.kind,
+                compatible_model_ids=list(voice.compatible_model_ids),
+                reference_audio_seconds=voice.reference_audio_seconds,
+                created_at=to_iso(voice.created_at) if voice.created_at is not None else None,
             )
-            for voice in app_services.voice_registry.list_voices()
+            for voice in voices
         ]
+
+    @router.post("/voices", response_model=VoiceResponse, status_code=201)
+    async def create_voice(
+        request: Request,
+        app_services: AppServices = Depends(services),
+        user: UserServices = Depends(user_services),
+    ) -> VoiceResponse:
+        content_length = request.headers.get("content-length")
+        if content_length is None:
+            raise HTTPException(
+                status_code=411,
+                detail="Content-Length is required for custom voice uploads",
+            )
+        try:
+            body_bytes = int(content_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+        max_body_bytes = app_services.settings.max_voice_bytes + VOICE_FORM_OVERHEAD_BYTES
+        if body_bytes < 0 or body_bytes > max_body_bytes:
+            raise HTTPException(status_code=413, detail="Reference WAV is too large")
+        try:
+            form = await request.form(
+                max_files=1,
+                max_fields=4,
+                max_part_size=app_services.settings.max_voice_bytes,
+            )
+        except (MultiPartException, StarletteHTTPException) as exc:
+            raise HTTPException(status_code=413, detail="Reference WAV is too large") from exc
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(status_code=400, detail="Provide a reference WAV file")
+        wav_bytes = await upload.read(app_services.settings.max_voice_bytes + 1)
+        await upload.close()
+        if len(wav_bytes) > app_services.settings.max_voice_bytes:
+            raise HTTPException(status_code=413, detail="Reference WAV is too large")
+        try:
+            voice = await user.voices.create(
+                display_name=str(form.get("display_name") or ""),
+                description=(str(form["description"]) if form.get("description") else None),
+                reference_text=str(form.get("reference_text") or ""),
+                wav_bytes=wav_bytes,
+            )
+        except VoiceValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except VoiceConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return VoiceResponse(
+            id=voice.id,
+            display_name=voice.display_name,
+            description=voice.description,
+            kind="custom",
+            compatible_model_ids=list(MODEL_BY_ID),
+            reference_audio_seconds=voice.reference_audio_seconds,
+            created_at=to_iso(voice.created_at),
+        )
+
+    @router.patch("/voices/{voice_id}", response_model=VoiceResponse)
+    async def rename_voice(
+        voice_id: str,
+        request: CustomVoiceUpdateRequest,
+        user: UserServices = Depends(user_services),
+    ) -> VoiceResponse:
+        try:
+            voice = await user.voices.rename(
+                voice_id,
+                display_name=request.display_name,
+                description=request.description,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Voice not found") from exc
+        except VoiceValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except VoiceConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return VoiceResponse(
+            id=voice.id,
+            display_name=voice.display_name,
+            description=voice.description,
+            kind="custom",
+            compatible_model_ids=list(MODEL_BY_ID),
+            reference_audio_seconds=voice.reference_audio_seconds,
+            created_at=to_iso(voice.created_at),
+        )
+
+    @router.delete("/voices/{voice_id}", status_code=204)
+    async def delete_voice(
+        voice_id: str,
+        user: UserServices = Depends(user_services),
+    ) -> None:
+        try:
+            await user.voices.delete(voice_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Voice not found") from exc
+        except VoiceConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/voices/{voice_id}/reference")
+    async def get_voice_reference(
+        voice_id: str,
+        user: UserServices = Depends(user_services),
+    ) -> FileResponse:
+        try:
+            path = await user.voices.reference_path(voice_id)
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail="Voice not found") from exc
+        return FileResponse(path, media_type="audio/wav", filename=f"{voice_id}.wav")
 
     @router.get("/preferences", response_model=UserPreferencesResponse)
     async def get_preferences(
@@ -659,7 +793,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         """The user's account preferences.
 
         `null` model/voice mean nothing has been chosen yet, so the create form
-        falls back to the resident (GPU) model/voice and then the app defaults.
+        falls back to the scheduler's affinity hint and then the app defaults.
         The skip steps always have a value.
         """
         preferences = await user.preferences.get()
@@ -686,8 +820,8 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             _reject_unsupported_model(request.model_id)
         if request.voice_id is not None:
             try:
-                app_services.voice_registry.get_voice(request.voice_id)
-            except KeyError as exc:
+                await app_services.voice_catalog.require_for_user(user.user_id, request.voice_id)
+            except VoiceNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
         preferences = await user.preferences.update(
             model_id=request.model_id,
@@ -707,16 +841,21 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
     ) -> RuntimeStatusResponse:
-        """Public snapshot of what the GPU is committed to.
+        """Authenticated snapshot of the scheduler's current request affinity.
 
-        Used by the create-job form to default to the resident model/voice and
-        warn when a different one would have to wait, and by the reader to
-        explain a job that is queued behind another model.
+        A private custom voice id is visible only to its owner. Built-in voices
+        remain visible to every signed-in user.
         """
         runtime = app_services.settings.runtime
+        resident_voice_id = app_services.scheduler.resident_voice_id
+        if resident_voice_id is not None:
+            try:
+                await app_services.voice_catalog.require_for_user(user.user_id, resident_voice_id)
+            except VoiceNotFoundError:
+                resident_voice_id = None
         return RuntimeStatusResponse(
             resident_model_id=app_services.scheduler.resident_model_id,
-            resident_voice_id=app_services.scheduler.resident_voice_id,
+            resident_voice_id=resident_voice_id,
             model_state=app_services.model_manager.state,
             model_residency_batches=runtime.model_residency_batches,
             voice_residency_batches=runtime.voice_residency_batches,
@@ -740,12 +879,9 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         runtime = app_services.settings.runtime
         updates = request.model_dump(exclude_none=True)
         # Validate the *merged* config before touching anything. `setattr` on the
-        # live object bypasses pydantic, so without this a typo is stored as-is:
-        # `plan_ahead_chunks=0` silently stops the planner from ever queueing a
-        # chunk, a 0 batch candidate dispatches an empty batch, and an unknown
-        # device is handed to the provider. Validating up front also keeps the
-        # update atomic — an invalid field can no longer leave a half-applied
-        # config behind.
+        # live object bypasses pydantic, so without this `plan_ahead_chunks=0`
+        # silently stops the planner from ever queueing a chunk. Validating up
+        # front also keeps the update atomic.
         try:
             RuntimeConfig.model_validate({**runtime.model_dump(), **updates})
         except ValidationError as exc:
@@ -758,9 +894,6 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             ) from exc
         for field_name, value in updates.items():
             setattr(runtime, field_name, value)
-            # Propagate device setting change to the provider and model manager
-            if field_name == "device":
-                app_services.model_manager.set_device(str(value))
         config = admin_config_response(app_services)
         await app_services.hub.broadcast_to_admins(
             WsEnvelope(type="admin_config_updated", payload=config.model_dump()).model_dump()
@@ -772,18 +905,15 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         app_services: AppServices = Depends(services),
         admin: User = Depends(current_admin),
     ) -> AdminQueueResponse:
-        del admin
         """Return the live synthesis queue for the admin inspector.
 
-        Ordering, priority bands, and the predicted next batch come from the
+        Ordering, priority bands, and the predicted next request come from the
         scheduler itself, so this view mirrors the real dispatch order. The
-        The snapshot reads everything it needs up front and then builds the
-        response from those locals, so it never awaits a *provider* call (which
-        would queue behind an in-flight synthesis) and never yields partway
-        through building the payload — which is what used to produce
-        self-inconsistent responses such as `queue_depth: 0` next to a `written`
-        chunk.
+        snapshot reads everything it needs up front and then builds the response
+        from those locals, so it never awaits a provider call or yields partway
+        through building the payload.
         """
+        del admin
         return await app_services.scheduler.queue_snapshot()
 
     @router.get("/admin/state", response_model=AdminStateResponse)
@@ -797,12 +927,10 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         # system scope; they still never return chunk or source text.
         scheduler = SchedulerStateResponse(
             queue_depth=await app_services.scheduler_jobs.queue_depth(),
-            batch_candidates=app_services.settings.runtime.batch_candidates_small_model,
             active_batch=app_services.scheduler.active_batch(
                 await app_services.scheduler_jobs.rendering_chunks(),
                 await app_services.scheduler_jobs.summaries_all(),
             ),
-            vram_per_chunk_mb=app_services.scheduler.vram_per_chunk_mb,
             **app_services.scheduler.residency_snapshot(),
             **app_services.scheduler.liveness_snapshot(),
         )
@@ -817,58 +945,6 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             memory=memory,
             model_last_error=app_services.model_manager.last_error,
         )
-
-    @router.post("/admin/model/warm", response_model=dict[str, str])
-    async def warm_model(
-        app_services: AppServices = Depends(services),
-        admin: User = Depends(current_admin),
-    ) -> dict[str, str]:
-        del admin
-        timeout = app_services.settings.runtime.model_load_timeout_seconds
-        try:
-            # Bounded like the scheduler's load path: a hung load must not hang
-            # the admin request (and the panel) forever.
-            await asyncio.wait_for(
-                app_services.model_manager.ensure_loaded(
-                    app_services.settings.runtime.default_model_id
-                ),
-                timeout=timeout,
-            )
-        except TimeoutError as exc:
-            app_services.model_manager.mark_error(f"Model load timed out after {timeout:.0f}s")
-            await app_services.hub.broadcast_to_admins(
-                WsEnvelope(
-                    type="model_state", payload={"state": app_services.model_manager.state}
-                ).model_dump()
-            )
-            raise HTTPException(status_code=504, detail="Model load timed out") from exc
-        except ModelVRAMError as exc:
-            await app_services.hub.broadcast_to_admins(
-                WsEnvelope(
-                    type="model_state", payload={"state": app_services.model_manager.state}
-                ).model_dump()
-            )
-            raise HTTPException(status_code=507, detail=str(exc)) from exc
-        await app_services.hub.broadcast_to_admins(
-            WsEnvelope(
-                type="model_state", payload={"state": app_services.model_manager.state}
-            ).model_dump()
-        )
-        return {"status": "warm"}
-
-    @router.post("/admin/model/evict", response_model=dict[str, str])
-    async def evict_model(
-        app_services: AppServices = Depends(services),
-        admin: User = Depends(current_admin),
-    ) -> dict[str, str]:
-        del admin
-        await app_services.model_manager.unload()
-        await app_services.hub.broadcast_to_admins(
-            WsEnvelope(
-                type="model_state", payload={"state": app_services.model_manager.state}
-            ).model_dump()
-        )
-        return {"status": "evicted"}
 
     @router.post("/admin/model/reset", response_model=dict[str, str])
     async def reset_model(

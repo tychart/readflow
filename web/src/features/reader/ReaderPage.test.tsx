@@ -179,8 +179,24 @@ function seedStore(
   useAppStore.setState({
     jobs: {},
     voices: [
-      { id: "suzy", display_name: "Suzy", description: null },
-      { id: "howard", display_name: "Howard", description: null },
+      {
+        id: "suzy",
+        display_name: "Suzy",
+        description: null,
+        kind: "builtin",
+        compatible_model_ids: ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"],
+        reference_audio_seconds: null,
+        created_at: null,
+      },
+      {
+        id: "howard",
+        display_name: "Howard",
+        description: null,
+        kind: "builtin",
+        compatible_model_ids: ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"],
+        reference_audio_seconds: null,
+        created_at: null,
+      },
     ],
     adminState: null,
     websocketStatus: "open",
@@ -2265,6 +2281,25 @@ test("merges a streamed chunk delta without losing the document text", async () 
 
   await screen.findByText("Reader job");
 
+  const readyChunk = {
+    index: 0,
+    status: "written",
+    duration_seconds: 4,
+    start_seconds: 0,
+    plan_version: 1,
+    version: 0,
+    voice_id: "suzy",
+    segment_url: "/api/jobs/job-1/chunks/0",
+    peaks_url: "/api/jobs/job-1/chunks/0/peaks",
+    deprecated: false,
+    reprocessing: false,
+    char_start: 0,
+    char_end: 22,
+  } satisfies Chunk;
+  // The authoritative reconciliation scheduled after the delta must observe
+  // the same completed chunk rather than replacing it with the old snapshot.
+  mockLongJobFetch([readyChunk]);
+
   // Per-chunk events carry the job summary plus the single chunk that changed;
   // they no longer repeat the source text or every chunk record.
   act(() => {
@@ -2284,21 +2319,7 @@ test("merges a streamed chunk delta without losing the document text", async () 
           buffered_seconds: 4,
           completed_seconds: 0,
         },
-        chunk: {
-          index: 0,
-          status: "written",
-          duration_seconds: 4,
-          start_seconds: 0,
-          plan_version: 1,
-          version: 0,
-          voice_id: "suzy",
-          segment_url: "/api/jobs/job-1/chunks/0",
-          peaks_url: "/api/jobs/job-1/chunks/0/peaks",
-          deprecated: false,
-          reprocessing: false,
-          char_start: 0,
-          char_end: 22,
-        },
+        chunk: readyChunk,
         chunk_index: 0,
         mime_type: 'audio/mp4; codecs="mp4a.40.2"',
         init_segment_url: "/api/jobs/job-1/chunks/init",
@@ -2609,7 +2630,7 @@ test("shows a waiting note when the job's model is not resident", async () => {
 
   useAppStore.setState({
     runtimeStatus: {
-      resident_model_id: "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+      resident_model_id: "qwen3_tts_1_7b_base_q8_0",
       resident_voice_id: "howard",
       model_residency_batches: 10,
       voice_residency_batches: 3,
@@ -2624,8 +2645,8 @@ test("shows a waiting note when the job's model is not resident", async () => {
     </MemoryRouter>,
   );
 
-  expect(await screen.findByText(/Waiting for the GPU/)).toBeInTheDocument();
-  expect(screen.getByText(/Large \(1.7B\)/)).toBeInTheDocument();
+  expect(await screen.findByText(/Waiting for inference/)).toBeInTheDocument();
+  expect(screen.getByText(/Qwen3-TTS 1.7B Base/)).toBeInTheDocument();
 });
 
 test("keeps the reader's audio element out of page-wide media queries", async () => {

@@ -37,7 +37,7 @@ function buildJob(
     title: "Playwright job",
     status,
     voice_id: "suzy",
-    model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    model_id: "qwen3_tts_0_6b_base_q8_0",
     is_active_listening: status === "playing",
     total_chunks_emitted: chunkCount,
     total_chunks_completed: chunkCount,
@@ -106,7 +106,7 @@ function buildQueueChunk(
     plan_version: 1,
     voice_id: "suzy",
     language: "English",
-    model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    model_id: "qwen3_tts_0_6b_base_q8_0",
     text: `Rendering chunk ${index} of the batch under inspection.`,
     char_start: index * 21,
     char_end: index * 21 + 20,
@@ -136,7 +136,7 @@ function buildQueueSnapshot() {
     queue_depth: 2,
     active_batch: {
       chunk_count: 2,
-      model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+      model_id: "qwen3_tts_0_6b_base_q8_0",
       language: "English",
       voice_id: "suzy",
       started_at: new Date(Date.now() - 4000).toISOString(),
@@ -151,7 +151,7 @@ function buildQueueSnapshot() {
         job_is_active_listening: true,
         job_buffered_seconds: 12,
         job_target_buffer_seconds: 60,
-        model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        model_id: "qwen3_tts_0_6b_base_q8_0",
         language: "English",
         voice_id: "suzy",
         total_chunks: 2,
@@ -290,7 +290,7 @@ test.beforeEach(async ({ page }) => {
       title: "Playwright job",
       status: "queued",
       voice_id: "suzy",
-      model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+      model_id: "qwen3_tts_0_6b_base_q8_0",
       is_active_listening: false,
       render_to_end: false,
       total_chunks_emitted: 1,
@@ -312,11 +312,43 @@ test.beforeEach(async ({ page }) => {
     await route.fulfill({ json: { job } });
   });
 
+  await page.route("**/api/models", async (route) => {
+    await route.fulfill({
+      json: [
+        {
+          id: "qwen3_tts_0_6b_base_q8_0",
+          display_name: "Qwen3-TTS 0.6B Q8_0",
+          description: "Recommended compact model",
+          size: "0.6B",
+          precision: "Q8_0",
+          warnings: [],
+          is_default: true,
+        },
+      ],
+    });
+  });
+
   await page.route("**/api/voices", async (route) => {
     await route.fulfill({
       json: [
-        { id: "suzy", display_name: "Suzy", description: null },
-        { id: "howard", display_name: "Howard", description: null },
+        {
+          id: "suzy",
+          display_name: "Suzy",
+          description: null,
+          kind: "builtin",
+          compatible_model_ids: ["qwen3_tts_0_6b_base_q8_0"],
+          reference_audio_seconds: null,
+          created_at: null,
+        },
+        {
+          id: "howard",
+          display_name: "Howard",
+          description: null,
+          kind: "builtin",
+          compatible_model_ids: ["qwen3_tts_0_6b_base_q8_0"],
+          reference_audio_seconds: null,
+          created_at: null,
+        },
       ],
     });
   });
@@ -352,28 +384,19 @@ test.beforeEach(async ({ page }) => {
     await route.fulfill({
       json: {
         config: {
-          device: "auto",
-          idle_unload_seconds: 300,
           max_prebuffer_seconds: 300,
           up_next_prebuffer_seconds: 120,
           render_ahead_seconds: 0,
           active_listener_timeout_seconds: 60,
           target_buffer_seconds: 60,
           plan_ahead_chunks: 16,
-          batch_candidates_small_model: [8, 7, 6, 5],
-          batch_candidates_large_model: [6, 5, 4, 3],
-          vram_soft_limit_mb: 9000,
-          vram_hard_limit_mb: 11000,
           chunk_max_attempts: 3,
-          model_load_timeout_seconds: 900,
           synthesis_timeout_seconds: 300,
-          dispatch_stall_seconds: 45,
           model_residency_batches: 10,
           voice_residency_batches: 3,
         },
         scheduler: {
           queue_depth: 0,
-          batch_candidates: [8, 7, 6, 5],
           running: true,
           last_tick_at: Date.now() / 1000,
           last_error: null,
@@ -382,18 +405,11 @@ test.beforeEach(async ({ page }) => {
         telemetry: {
           queue_depth: 0,
           model_state: "warm_idle",
-          idle_deadline: null,
-          oom_count: 0,
           recent_batches: [],
           recent_events: [],
         },
         memory: {
           device: "unloaded",
-          vram_total_mb: 12288,
-          vram_used_mb: 10240,
-          vram_free_mb: 2048,
-          vram_reserved_mb: 2048,
-          vram_allocated_mb: 1536,
           ram_total_mb: 65536,
           ram_available_mb: 31744,
           ram_used_mb: 33792,
@@ -481,7 +497,7 @@ test("a long job title truncates in the library instead of widening the page", a
             title: longTitle,
             status: "completed",
             voice_id: "suzy",
-            model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+            model_id: "qwen3_tts_0_6b_base_q8_0",
             is_active_listening: false,
             render_to_end: false,
             total_chunks_emitted: 20,
@@ -608,7 +624,7 @@ test("reader updates live when a new chunk arrives without a reload", async ({
           title: "Playwright job",
           status: "rendering",
           voice_id: "suzy",
-          model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+          model_id: "qwen3_tts_0_6b_base_q8_0",
           is_active_listening: false,
           total_chunks_emitted: 2,
           total_chunks_completed: 2,
@@ -1510,10 +1526,10 @@ for (const viewport of [
     await expect(
       page.getByRole("meter", { name: "ReadFlow server (RSS)" }),
     ).toHaveAttribute("aria-valuetext", "2 GiB used of 64 GiB");
-    await expect(page.getByText("used of 12 GiB (83%)")).toBeVisible();
+    await expect(page.getByText("audio.cpp", { exact: true })).toBeVisible();
     await expect(
-      page.getByRole("meter", { name: "ReadFlow (PyTorch reserved)" }),
-    ).toHaveAttribute("aria-valuetext", "2 GiB used of 12 GiB");
+      page.getByText(/Inference runs in the separate audio\.cpp service/),
+    ).toBeVisible();
     await expect(
       page.getByText(
         "Container / cgroup: 2 GiB used of 4 GiB limit (includes cache)",
@@ -1552,9 +1568,7 @@ for (const viewport of [
   });
 }
 
-test("the queue tab lists the chunks of the batch being rendered", async ({
-  page,
-}) => {
+test("the queue tab lists the request being rendered", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/admin/queue", async (route) => {
     await route.fulfill({ json: buildQueueSnapshot() });
@@ -1563,7 +1577,7 @@ test("the queue tab lists the chunks of the batch being rendered", async ({
   await page.goto("/admin");
   await page.getByRole("tab", { name: "Queue" }).click();
 
-  // "Rendering now" is a named region grouping the batch summary with the
+  // "Rendering now" is a named region grouping the request summary with the
   // chunks it is actually made of — not just a count.
   const strip = page.getByRole("region", { name: "Rendering now" });
   await expect(strip).toBeVisible();
@@ -1682,7 +1696,7 @@ function libraryJob(
     title,
     status: "completed",
     voice_id: "suzy",
-    model_id: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+    model_id: "qwen3_tts_0_6b_base_q8_0",
     is_active_listening: false,
     render_to_end: false,
     total_chunks_emitted: 8,

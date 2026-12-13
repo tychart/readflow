@@ -142,17 +142,31 @@ export interface LibraryItemRef {
   id: string;
 }
 
+export interface ModelDefinition {
+  id: string;
+  display_name: string;
+  description: string;
+  size: string;
+  precision: string;
+  warnings: string[];
+  is_default: boolean;
+}
+
 export interface Voice {
   id: string;
   display_name: string;
   description: string | null;
+  kind: "builtin" | "custom";
+  compatible_model_ids: string[];
+  reference_audio_seconds: number | null;
+  created_at: string | null;
 }
 
 /**
  * The user's remembered create-job selections.
  *
  * `null` means nothing has been chosen yet, so the form falls back to the
- * resident (GPU) model/voice and then the app defaults.
+ * scheduler affinity hint and then the app defaults.
  */
 export interface UserPreferences {
   model_id: string | null;
@@ -162,12 +176,7 @@ export interface UserPreferences {
   skip_forward_seconds: number;
 }
 
-/** Device override the admin can pick; mirrors `RuntimeConfig.device` on the server. */
-export type AdminDevice = "auto" | "gpu" | "cpu";
-
 export interface AdminConfig {
-  device: AdminDevice;
-  idle_unload_seconds: number;
   max_prebuffer_seconds: number;
   target_buffer_seconds: number;
   /** Warming target for the next job in a playing folder; 0 disables it. */
@@ -177,19 +186,9 @@ export interface AdminConfig {
   /** Seconds without a playback report before a job stops counting as listened. */
   active_listener_timeout_seconds: number;
   plan_ahead_chunks: number;
-  batch_candidates_small_model: number[];
-  batch_candidates_large_model: number[];
-  vram_soft_limit_mb: number;
-  vram_hard_limit_mb: number;
   chunk_max_attempts: number;
-  model_load_timeout_seconds: number;
   synthesis_timeout_seconds: number;
-  /**
-   * How long dispatch may stay blocked with work pending before the scheduler
-   * recovers by itself (unload the model, or reset an errored provider).
-   * 0 disables automatic recovery.
-   */
-  dispatch_stall_seconds: number;
+  /** Request-affinity windows; audio.cpp still owns actual model residency. */
   model_residency_batches: number;
   voice_residency_batches: number;
 }
@@ -199,7 +198,7 @@ export interface QueueBatch {
   model_id: string | null;
   language: string | null;
   voice_id: string | null;
-  /** ISO-8601 instant with an explicit `Z`, or null for a predicted batch. */
+  /** ISO-8601 instant with an explicit `Z`, or null for a predicted request. */
   started_at: string | null;
 }
 
@@ -278,8 +277,7 @@ export interface AdminQueue {
 
 export interface SchedulerState {
   queue_depth: number;
-  batch_candidates: number[];
-  /** Set while a batch is rendering so the queue view can refresh live. */
+  /** Set while a request is rendering so the queue view can refresh live. */
   active_batch?: QueueBatch | null;
   /** Liveness of the scheduling loop; a stale tick or error means it is stuck. */
   running?: boolean;
@@ -287,10 +285,8 @@ export interface SchedulerState {
   last_tick_at?: string | null;
   last_error?: string | null;
   consecutive_errors?: number;
-  /** Set while dispatch is intentionally paused (e.g. the VRAM hard limit). */
+  /** Set while dispatch is intentionally paused by a provider condition. */
   warning?: string | null;
-  /** Measured marginal allocated VRAM per rendered chunk, if known. */
-  vram_per_chunk_mb?: number | null;
   /** Model/voice the scheduler is currently committed to (see /api/status). */
   resident_model_id?: string | null;
   resident_voice_id?: string | null;
@@ -298,7 +294,7 @@ export interface SchedulerState {
   voice_residency_batches?: number;
 }
 
-/** Public snapshot of what the GPU is currently committed to. */
+/** Public snapshot of the scheduler's current request affinity. */
 export interface RuntimeStatus {
   resident_model_id: string | null;
   resident_voice_id: string | null;

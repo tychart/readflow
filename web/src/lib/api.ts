@@ -9,6 +9,7 @@ import type {
   JobSummary,
   LibraryItemRef,
   LibrarySnapshot,
+  ModelDefinition,
   ProgressUpdateResponse,
   RuntimeStatus,
   TrashEntry,
@@ -425,8 +426,40 @@ export const api = {
     };
   },
 
-  /** Lists available voices. */
+  /** Lists installed, user-selectable synthesis models. */
+  listModels: () => request<ModelDefinition[]>(apiPath("/models")),
+
+  /** Lists built-in voices and the current account's custom voices. */
   listVoices: () => request<Voice[]>(apiPath("/voices")),
+
+  createVoice: (payload: {
+    displayName: string;
+    description?: string;
+    referenceText: string;
+    file: File;
+  }) => {
+    const form = new FormData();
+    form.set("display_name", payload.displayName);
+    if (payload.description) form.set("description", payload.description);
+    form.set("reference_text", payload.referenceText);
+    form.set("file", payload.file);
+    return request<Voice>(apiPath("/voices"), {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  renameVoice: (
+    voiceId: string,
+    payload: { display_name: string; description: string | null },
+  ) =>
+    request<Voice>(apiPath(`/voices/${voiceId}`), {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVoice: (voiceId: string) =>
+    request<void>(apiPath(`/voices/${voiceId}`), { method: "DELETE" }),
 
   /**
    * The model/voice this user picked last time, so a new job can start there
@@ -447,7 +480,7 @@ export const api = {
     }),
 
   /**
-   * Current GPU commitment: resident model/voice and the residency windows.
+   * Current scheduler affinity hint; it does not claim remote model residency.
    * Used by the create form defaults and the reader's waiting note.
    */
   getStatus: () => request<RuntimeStatus>(apiPath("/status")),
@@ -465,22 +498,7 @@ export const api = {
       body: JSON.stringify(config),
     }),
 
-  /** Warms the model. */
-  warmModel: () =>
-    request<{ status: string }>(apiPath("/admin/model/warm"), {
-      method: "POST",
-    }),
-
-  /** Evicts the model from VRAM. */
-  evictModel: () =>
-    request<{ status: string }>(apiPath("/admin/model/evict"), {
-      method: "POST",
-    }),
-
-  /**
-   * Resets a stuck or errored provider (fresh worker executor). The manual
-   * escape hatch for the scheduler's timeout circuit breaker.
-   */
+  /** Resets an errored inference connection and clears the circuit breaker. */
   resetModel: () =>
     request<{ status: string }>(apiPath("/admin/model/reset"), {
       method: "POST",

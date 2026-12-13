@@ -1,0 +1,35 @@
+{
+  "lazy_load": true,
+  "max_loaded_models": 1,
+  "idle_unload_ms": 300000,
+  "models": [
+    {
+      "id": "qwen3-0.6b-q8",
+      "family": "qwen3_tts",
+      "path": "/models/Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",
+      "task": "tts",
+      "mode": "offline"
+    },
+    {
+      "id": "qwen3-0.6b-bf16",
+      "family": "qwen3_tts",
+      "path": "/models/Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-bf16.gguf",
+      "task": "tts",
+      "mode": "offline"
+    },
+    {
+      "id": "qwen3-1.7b-q8",
+      "family": "qwen3_tts",
+      "path": "/models/Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf",
+      "task": "tts",
+      "mode": "offline"
+    },
+    {
+      "id": "qwen3-1.7b-bf16",
+      "family": "qwen3_tts",
+      "path": "/models/Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-bf16.gguf",
+      "task": "tts",
+      "mode": "offline"
+    }
+  ]
+}

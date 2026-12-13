@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.identity import DEFAULT_USER_ID
 from app.core.time import to_iso
 from app.db.memory import MemoryDatabase
-from app.db.models import Session, User
+from app.db.models import CustomVoice, Session, User
 from app.db.protocols import Database
 from app.jobs.models import ChunkRecord, ChunkStatus, Job, JobStatus
 
@@ -74,7 +74,7 @@ async def _truncate(database: Database) -> None:
         await connection.execute(
             text(
                 "TRUNCATE users, sessions, folders, jobs, job_sources, chunks, "
-                "job_progress, trash_entries RESTART IDENTITY CASCADE"
+                "job_progress, trash_entries, custom_voices RESTART IDENTITY CASCADE"
             )
         )
 
@@ -490,6 +490,71 @@ async def test_folders_and_trash_are_user_scoped(database: Database) -> None:
         assert await uow.trash.get("someone-else", "t1") is None
         assert [entry.id for entry in await uow.trash.list(DEFAULT_USER_ID)] == ["t1"]
         assert await uow.folders.next_position(DEFAULT_USER_ID, None) == 1
+
+
+async def test_custom_voices_are_owned_persisted_and_usage_counted(
+    database: Database,
+) -> None:
+    voice = CustomVoice(
+        id="voice-1",
+        user_id=DEFAULT_USER_ID,
+        display_name="Narrator",
+        reference_text="The exact reference transcript.",
+        reference_audio_bytes=48_000,
+        reference_audio_seconds=1.0,
+        description="Calm voice",
+    )
+    async with database.transaction() as uow:
+        await uow.voices.add(voice)
+        job = _job()
+        job.voice_id = voice.id
+        await uow.jobs.add(job, source_text="Hello there.")
+
+    async with database.transaction() as uow:
+        stored = await uow.voices.get(DEFAULT_USER_ID, voice.id)
+        assert stored is not None
+        assert stored.reference_text == voice.reference_text
+        assert await uow.voices.get("someone-else", voice.id) is None
+        unscoped = await uow.voices.get_any(voice.id)
+        assert unscoped is not None
+        assert unscoped.user_id == DEFAULT_USER_ID
+        assert [item.id for item in await uow.voices.list(DEFAULT_USER_ID)] == [voice.id]
+        assert await uow.voices.usage_count(DEFAULT_USER_ID, voice.id) == 1
+        assert await uow.voices.usage_count("someone-else", voice.id) == 0
+        stored.display_name = "Renamed narrator"
+        await uow.voices.save(stored)
+
+    async with database.transaction() as uow:
+        stored = await uow.voices.get(DEFAULT_USER_ID, voice.id)
+        assert stored is not None
+        assert stored.display_name == "Renamed narrator"
+        await uow.voices.delete(DEFAULT_USER_ID, voice.id)
+        assert await uow.voices.get(DEFAULT_USER_ID, voice.id) is None
+
+
+async def test_custom_voice_names_are_unique_per_account(database: Database) -> None:
+    first = CustomVoice(
+        id="voice-duplicate-1",
+        user_id=DEFAULT_USER_ID,
+        display_name="Narrator",
+        reference_text="First transcript.",
+        reference_audio_bytes=48_000,
+        reference_audio_seconds=1.0,
+    )
+    duplicate = CustomVoice(
+        id="voice-duplicate-2",
+        user_id=DEFAULT_USER_ID,
+        display_name="narrator",
+        reference_text="Second transcript.",
+        reference_audio_bytes=48_000,
+        reference_audio_seconds=1.0,
+    )
+    async with database.transaction() as uow:
+        await uow.voices.add(first)
+
+    with pytest.raises(ValueError, match="already exists"):
+        async with database.transaction() as uow:
+            await uow.voices.add(duplicate)
 
 
 async def test_sessions_are_found_by_token_hash_only(database: Database) -> None:

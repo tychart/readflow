@@ -42,7 +42,7 @@ export function resumePlayback(): void {
   void playerRequestGesture();
 }
 
-/** Stop the open chapter and tell the scheduler, so the GPU can idle. */
+/** Stop the open chapter and clear its active-listener priority signal. */
 export function pausePlaybackIntent(): void {
   const state = usePlayerStore.getState();
   const { job } = state;

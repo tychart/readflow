@@ -9,21 +9,10 @@ import { AdminUsersTab } from "../../app/auth/AdminUsersTab";
 import { useAppBootstrap } from "../../hooks/useAppBootstrap";
 import { api } from "../../lib/api";
 import { useAppStore } from "../../state/store";
-import type { AdminConfig, AdminDevice } from "../../types/api";
+import type { AdminConfig } from "../../types/api";
 import { QueueInspector } from "./QueueInspector";
 
 /* ── Styles ───────────────────────────────────────────────── */
-
-/**
- * A `<select>` value is a plain string, but the server rejects anything outside
- * `RuntimeConfig.device`. Narrow at the boundary instead of casting, so a stray
- * option value can never be posted and silently change GPU behaviour.
- */
-const ADMIN_DEVICES: readonly AdminDevice[] = ["auto", "gpu", "cpu"];
-
-function toAdminDevice(value: string): AdminDevice {
-  return ADMIN_DEVICES.find((device) => device === value) ?? "auto";
-}
 
 function inputClass() {
   return "w-full rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--ink-primary)] transition focus:outline-none focus:border-[var(--amber)] focus:ring-1 focus:ring-[var(--amber)]";
@@ -35,15 +24,13 @@ function labelClass() {
 
 /* ── Types ────────────────────────────────────────────────── */
 
-type ModelAction = "idle" | "warm" | "evict" | "reset";
+type ModelAction = "idle" | "reset";
 
 const MODEL_STATE_LABELS: Record<string, string> = {
-  unloaded: "Unloaded",
-  loading: "Loading…",
-  warm_idle: "Warm (idle)",
+  unloaded: "Not requested",
+  loading: "Preparing…",
+  warm_idle: "Idle",
   busy: "Busy",
-  evicting: "Evicting…",
-  not_enough_vram: "Insufficient VRAM",
   error: "Error — dispatch paused",
 };
 
@@ -52,8 +39,6 @@ const MODEL_STATE_COLORS: Record<string, { dot: string; pulse?: boolean }> = {
   loading: { dot: "bg-amber-400", pulse: true },
   warm_idle: { dot: "bg-emerald-400" },
   busy: { dot: "bg-blue-400" },
-  evicting: { dot: "bg-amber-400", pulse: true },
-  not_enough_vram: { dot: "bg-rose-400" },
   error: { dot: "bg-rose-500" },
 };
 
@@ -194,38 +179,6 @@ function AdminOverview() {
     };
   }, []);
 
-  async function handleWarmModel() {
-    setModelActionPending("warm");
-    setFeedbackMessage(null);
-    try {
-      await api.warmModel();
-      showFeedback("success", "Model warmed up successfully");
-    } catch (error) {
-      showFeedback(
-        "error",
-        error instanceof Error ? error.message : "Failed to warm model",
-      );
-    } finally {
-      setModelActionPending("idle");
-    }
-  }
-
-  async function handleEvictModel() {
-    setModelActionPending("evict");
-    setFeedbackMessage(null);
-    try {
-      await api.evictModel();
-      showFeedback("success", "Model evicted successfully");
-    } catch (error) {
-      showFeedback(
-        "error",
-        error instanceof Error ? error.message : "Failed to evict model",
-      );
-    } finally {
-      setModelActionPending("idle");
-    }
-  }
-
   async function handleResetModel() {
     setModelActionPending("reset");
     setFeedbackMessage(null);
@@ -248,10 +201,7 @@ function AdminOverview() {
   useEffect(() => {
     if (adminState?.config && !hasInitialized.current) {
       hasInitialized.current = true;
-      setFormState({
-        ...adminState.config,
-        device: adminState.config.device ?? "auto",
-      });
+      setFormState(adminState.config);
     }
   }, [adminState]);
 
@@ -281,8 +231,6 @@ function AdminOverview() {
   };
 
   const hasUnsavedChanges =
-    formState.device !== (adminState.config.device ?? "auto") ||
-    formState.idle_unload_seconds !== adminState.config.idle_unload_seconds ||
     formState.max_prebuffer_seconds !==
       adminState.config.max_prebuffer_seconds ||
     formState.target_buffer_seconds !==
@@ -293,29 +241,13 @@ function AdminOverview() {
     formState.active_listener_timeout_seconds !==
       adminState.config.active_listener_timeout_seconds ||
     formState.plan_ahead_chunks !== adminState.config.plan_ahead_chunks ||
-    formState.vram_soft_limit_mb !== adminState.config.vram_soft_limit_mb ||
-    formState.vram_hard_limit_mb !== adminState.config.vram_hard_limit_mb ||
     formState.chunk_max_attempts !== adminState.config.chunk_max_attempts ||
-    formState.model_load_timeout_seconds !==
-      adminState.config.model_load_timeout_seconds ||
     formState.synthesis_timeout_seconds !==
       adminState.config.synthesis_timeout_seconds ||
-    formState.dispatch_stall_seconds !==
-      adminState.config.dispatch_stall_seconds ||
     formState.model_residency_batches !==
       adminState.config.model_residency_batches ||
     formState.voice_residency_batches !==
-      adminState.config.voice_residency_batches ||
-    formState.batch_candidates_small_model.length !==
-      adminState.config.batch_candidates_small_model.length ||
-    formState.batch_candidates_small_model.some(
-      (v, i) => v !== adminState.config.batch_candidates_small_model[i],
-    ) ||
-    formState.batch_candidates_large_model.length !==
-      adminState.config.batch_candidates_large_model.length ||
-    formState.batch_candidates_large_model.some(
-      (v, i) => v !== adminState.config.batch_candidates_large_model[i],
-    );
+      adminState.config.voice_residency_batches;
 
   const recentBatch = adminState.telemetry?.recent_batches[0];
 
@@ -335,7 +267,7 @@ function AdminOverview() {
           </p>
           <div className="flex items-center gap-3">
             <h1 className="text-xl font-bold text-[var(--ink-primary)]">
-              Warmth and flow control
+              Queue and inference control
             </h1>
             {hasUnsavedChanges && (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--amber)]/20 bg-[var(--amber)]/10 px-2.5 py-1 text-[10px] font-semibold text-[var(--amber)]">
@@ -347,49 +279,6 @@ function AdminOverview() {
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          {/* Device */}
-          <label className={labelClass()}>
-            Device
-            <select
-              className={`${inputClass()} mt-1.5`}
-              value={formState.device}
-              onChange={(event) =>
-                setFormState({
-                  ...formState,
-                  device: toAdminDevice(event.target.value),
-                })
-              }
-            >
-              <option value="auto">Auto (GPU priority, CPU fallback)</option>
-              <option value="gpu">GPU (CUDA only)</option>
-              <option value="cpu">CPU only</option>
-            </select>
-            <span className="mt-1 block text-[10px] text-[var(--ink-secondary)]">
-              {formState.device === "auto" &&
-                "Uses GPU if CUDA is available, otherwise falls back to CPU."}
-              {formState.device === "gpu" &&
-                "Forces CUDA. Throws error if no GPU or insufficient VRAM."}
-              {formState.device === "cpu" &&
-                "Forces CPU synthesis. Slower, with model weights kept in system RAM."}
-            </span>
-          </label>
-
-          <label className={labelClass()}>
-            Idle unload (seconds)
-            <input
-              className={`${inputClass()} mt-1.5`}
-              type="number"
-              min="0"
-              value={formState.idle_unload_seconds}
-              onChange={(e) =>
-                setFormState({
-                  ...formState,
-                  idle_unload_seconds: Number(e.target.value),
-                })
-              }
-            />
-          </label>
-
           <label className={labelClass()}>
             Target buffer (seconds)
             <input
@@ -502,41 +391,9 @@ function AdminOverview() {
               }
             />
             <span className="mt-1 block text-[10px] text-[var(--ink-secondary)]">
-              Chunks kept ready per job. Must be at least the largest batch size
-              so a single job can fill a batch.
+              Chunks kept ready per job so the scheduler can continue without
+              repeatedly revisiting the planner.
             </span>
-          </label>
-
-          <label className={labelClass()}>
-            VRAM soft limit (MiB)
-            <input
-              className={`${inputClass()} mt-1.5`}
-              type="number"
-              min="0"
-              value={formState.vram_soft_limit_mb}
-              onChange={(e) =>
-                setFormState({
-                  ...formState,
-                  vram_soft_limit_mb: Number(e.target.value),
-                })
-              }
-            />
-          </label>
-
-          <label className={labelClass()}>
-            VRAM hard limit (MiB)
-            <input
-              className={`${inputClass()} mt-1.5`}
-              type="number"
-              min="0"
-              value={formState.vram_hard_limit_mb}
-              onChange={(e) =>
-                setFormState({
-                  ...formState,
-                  vram_hard_limit_mb: Number(e.target.value),
-                })
-              }
-            />
           </label>
 
           <label className={labelClass()}>
@@ -560,26 +417,6 @@ function AdminOverview() {
           </label>
 
           <label className={labelClass()}>
-            Model load timeout (seconds)
-            <input
-              className={`${inputClass()} mt-1.5`}
-              type="number"
-              min="1"
-              value={formState.model_load_timeout_seconds}
-              onChange={(e) =>
-                setFormState({
-                  ...formState,
-                  model_load_timeout_seconds: Number(e.target.value),
-                })
-              }
-            />
-            <span className="mt-1 block text-[10px] text-[var(--ink-secondary)]">
-              Generous to allow a first-time model download. A timeout pauses
-              dispatch until Reset provider.
-            </span>
-          </label>
-
-          <label className={labelClass()}>
             Synthesis timeout (seconds)
             <input
               className={`${inputClass()} mt-1.5`}
@@ -596,28 +433,7 @@ function AdminOverview() {
           </label>
 
           <label className={labelClass()}>
-            Dispatch stall recovery (seconds)
-            <input
-              className={`${inputClass()} mt-1.5`}
-              type="number"
-              min="0"
-              value={formState.dispatch_stall_seconds}
-              onChange={(e) =>
-                setFormState({
-                  ...formState,
-                  dispatch_stall_seconds: Number(e.target.value),
-                })
-              }
-            />
-            <span className="mt-1 block text-[10px] text-[var(--ink-secondary)]">
-              How long dispatch may stay blocked with work pending before the
-              scheduler unloads the model (or resets an errored provider) by
-              itself. 0 disables automatic recovery.
-            </span>
-          </label>
-
-          <label className={labelClass()}>
-            Model residency (batches)
+            Model affinity (requests)
             <input
               className={`${inputClass()} mt-1.5`}
               type="number"
@@ -631,13 +447,14 @@ function AdminOverview() {
               }
             />
             <span className="mt-1 block text-[10px] text-[var(--ink-secondary)]">
-              Batches a model stays loaded before rotating to another model. A
-              swap is a full GPU reload.
+              Completed requests before another waiting model package gets a
+              turn. Urgent listener work can still preempt at a request
+              boundary.
             </span>
           </label>
 
           <label className={labelClass()}>
-            Voice residency (batches)
+            Voice affinity (requests)
             <input
               className={`${inputClass()} mt-1.5`}
               type="number"
@@ -651,8 +468,7 @@ function AdminOverview() {
               }
             />
             <span className="mt-1 block text-[10px] text-[var(--ink-secondary)]">
-              Batches a voice keeps the GPU before another voice group rotates
-              in (no model reload).
+              Completed requests before another waiting voice gets a turn.
             </span>
           </label>
         </div>
@@ -671,34 +487,10 @@ function AdminOverview() {
           </button>
 
           <button
-            className="inline-flex items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 text-sm font-semibold text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={modelActionPending !== "idle"}
-            onClick={() => void handleWarmModel()}
-            type="button"
-          >
-            {modelActionPending === "warm" && (
-              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-[var(--ink-secondary)] border-t-transparent" />
-            )}
-            {modelActionPending === "warm" ? "Warming…" : "Warm model"}
-          </button>
-
-          <button
-            className="inline-flex items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 text-sm font-semibold text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={modelActionPending !== "idle"}
-            onClick={() => void handleEvictModel()}
-            type="button"
-          >
-            {modelActionPending === "evict" && (
-              <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-[var(--ink-secondary)] border-t-transparent" />
-            )}
-            {modelActionPending === "evict" ? "Evicting…" : "Evict model"}
-          </button>
-
-          <button
             className="inline-flex items-center gap-2 rounded-lg border border-[var(--rose)]/40 bg-[var(--surface)] px-4 py-2.5 text-sm font-semibold text-[var(--rose)] transition hover:bg-[var(--rose)]/10 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={modelActionPending !== "idle"}
             onClick={() => void handleResetModel()}
-            title="Recover from an errored or hung model/synthesis call"
+            title="Recover from an errored inference connection"
             type="button"
           >
             {modelActionPending === "reset" && (
@@ -800,11 +592,6 @@ function AdminOverview() {
             <span>
               Last tick {formatTickAge(adminState.scheduler.last_tick_at)}
             </span>
-            {adminState.scheduler.vram_per_chunk_mb ? (
-              <span title="Measured marginal allocated VRAM per chunk; the soft limit sizes batches from this">
-                ≈{Math.round(adminState.scheduler.vram_per_chunk_mb)} MiB/chunk
-              </span>
-            ) : null}
             {(adminState.scheduler.consecutive_errors ?? 0) > 0 && (
               <span className="text-[var(--rose)]">
                 {adminState.scheduler.consecutive_errors} consecutive error
@@ -844,87 +631,20 @@ function AdminOverview() {
             System resources
           </h2>
           <p className="mb-3 text-[10px] text-[var(--ink-secondary)]">
-            Green bars show total system/device usage; amber bars show ReadFlow.
-            Both use the same capacity scale. Measurements are server-side, not
-            this browser: system totals cover the host OS (the Linux VM on
-            Docker Desktop), and GPU totals cover the first visible CUDA GPU.
+            These measurements cover the ReadFlow API host. Inference runs in
+            the separate audio.cpp service, so its GPU and process memory are
+            intentionally not presented as ReadFlow telemetry.
           </p>
           {adminState.memory ? (
             <>
               <div className="grid gap-3 md:grid-cols-2">
-                <StatCard label="Device">
-                  <div className="mt-1 text-2xl font-bold capitalize text-[var(--ink-primary)]">
-                    {adminState.memory.device === "loading" ||
-                    adminState.memory.device === "evicting"
-                      ? "—"
-                      : adminState.memory.device}
+                <StatCard label="Inference service">
+                  <div className="mt-1 text-2xl font-bold text-[var(--ink-primary)]">
+                    audio.cpp
                   </div>
                   <div className="mt-0.5 text-[10px] text-[var(--ink-secondary)]">
-                    {adminState.memory.device === "loading"
-                      ? "Model is loading…"
-                      : adminState.memory.device === "evicting"
-                        ? "Model is evicting…"
-                        : adminState.memory.device === "unloaded"
-                          ? "No model loaded"
-                          : `Setting: ${adminState.config.device}`}
-                  </div>
-                </StatCard>
-
-                <StatCard label="GPU VRAM · CUDA device 0">
-                  <MemoryUsage
-                    label="GPU VRAM usage"
-                    used={adminState.memory.vram_used_mb}
-                    total={adminState.memory.vram_total_mb}
-                    color="var(--emerald)"
-                  />
-                  {adminState.memory.vram_total_mb != null && (
-                    <MemoryUsage
-                      label="ReadFlow (PyTorch reserved)"
-                      used={adminState.memory.vram_reserved_mb}
-                      total={adminState.memory.vram_total_mb}
-                      color="var(--amber)"
-                      highlight
-                    />
-                  )}
-                  <div className="mt-2 space-y-1 text-[10px] text-[var(--ink-secondary)]">
-                    {adminState.memory.vram_total_mb != null ? (
-                      <>
-                        <div>
-                          Free on device:{" "}
-                          {formatMemory(adminState.memory.vram_free_mb)}
-                        </div>
-                        <div>
-                          Active tensors:{" "}
-                          {formatMemory(adminState.memory.vram_allocated_mb)}
-                        </div>
-                        <div>
-                          CUDA-usable capacity, excluding driver-reserved
-                          memory. Usage includes other processes. PyTorch
-                          reserved covers active tensors and reusable cache, not
-                          all ReadFlow GPU overhead.
-                        </div>
-                      </>
-                    ) : (
-                      <div>
-                        GPU statistics unavailable — no visible CUDA GPU, fake
-                        provider, or a GPU query failed.
-                      </div>
-                    )}
-                    <div>
-                      ReadFlow allocator limits: soft{" "}
-                      {adminState.config.vram_soft_limit_mb
-                        ? formatMemory(adminState.config.vram_soft_limit_mb)
-                        : "off"}{" "}
-                      · hard{" "}
-                      {adminState.config.vram_hard_limit_mb
-                        ? formatMemory(adminState.config.vram_hard_limit_mb)
-                        : "off"}
-                    </div>
-                    {(adminState.telemetry?.oom_count ?? 0) > 0 && (
-                      <div className="text-[var(--rose)]">
-                        {adminState.telemetry?.oom_count} OOM
-                      </div>
-                    )}
+                    Remote HTTP inference · device and idle unloading are owned
+                    by the audio.cpp deployment.
                   </div>
                 </StatCard>
               </div>
@@ -965,7 +685,7 @@ function AdminOverview() {
                   </div>
                 </StatCard>
 
-                <StatCard label="Synthesis">
+                <StatCard label="Last inference">
                   {recentBatch ? (
                     <div className="mt-1 space-y-1">
                       <div className="text-xs text-[var(--ink-primary)]">
@@ -973,15 +693,10 @@ function AdminOverview() {
                         {recentBatch.batch_size !== 1 ? "s" : ""} ·{" "}
                         {recentBatch.duration_seconds.toFixed(1)}s
                       </div>
-                      <div className="text-[10px] text-[var(--ink-secondary)]">
-                        ReadFlow batch peak:{" "}
-                        {formatMemory(recentBatch.reserved_vram_mb)} reserved ·{" "}
-                        {formatMemory(recentBatch.allocated_vram_mb)} allocated
-                      </div>
                     </div>
                   ) : (
                     <div className="mt-1 text-xs text-[var(--ink-secondary)]">
-                      No batches yet
+                      No completed requests yet
                     </div>
                   )}
                 </StatCard>

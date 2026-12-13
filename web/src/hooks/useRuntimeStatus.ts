@@ -5,7 +5,7 @@ import { useAppStore } from "../state/store";
 import type { RuntimeStatus } from "../types/api";
 
 /**
- * The GPU's current model/voice commitment.
+ * The scheduler's current model/voice affinity hint, not remote load state.
  *
  * Kept fresh by the `scheduler_state` WebSocket tick (the store applies it
  * regardless of whether the admin view is loaded) and fetched once on mount so

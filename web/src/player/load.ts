@@ -222,7 +222,7 @@ export async function loadJobIntoPlayer(
   const { id, status } = payload.detail;
   if (!isTerminalStatus(status) && autoplay) {
     // Keeps the scheduler's "someone is listening" signal honest when the
-    // listener moved on. A paused load does not need the GPU.
+    // listener moved on. A paused load does not need urgent inference.
     void api.activateJob(id).catch(() => undefined);
   }
   if (autoplay) void playerRequestGesture();

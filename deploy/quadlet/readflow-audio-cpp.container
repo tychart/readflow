@@ -1,0 +1,25 @@
+# ReadFlow — private audio.cpp inference (Podman quadlet).
+[Unit]
+Description=ReadFlow audio.cpp inference
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/0xshug0/audio.cpp@sha256:57af55e5b1d8a5e5eec4bedefaf635a506ee900bd3c7f70f6bda50f36831be37
+ContainerName=readflow-audio-cpp
+Network=readflow.network
+Exec=server --config /etc/audio-cpp/server.json --host 0.0.0.0 --port 8080 --backend cuda --models-root /models --idle-unload-ms 300000 --max-loaded-models 1 --min-free-memory-mb 512 --no-ui --log
+Volume=%h/readflow/deploy/audio-cpp/server.json:/etc/audio-cpp/server.json:ro,Z
+Volume=%h/readflow/data/audio-cpp-models:/models:ro,Z
+AddDevice=nvidia.com/gpu=all
+HealthCmd=curl -fsS http://127.0.0.1:8080/health
+HealthInterval=10s
+HealthRetries=10
+HealthStartPeriod=30s
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

@@ -7,6 +7,7 @@ import wave
 from typing import Any, cast
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from app.chunking.planner import ChunkPlan
 from app.jobs.models import ChunkStatus
@@ -104,16 +105,6 @@ async def test_job_creation_broadcasts_websocket_event(client, services):
     assert job["title"] == "A websocket visible job."
 
 
-async def test_admin_warm_and_evict_endpoints(client):
-    warm = await client.post("/api/admin/model/warm")
-    evict = await client.post("/api/admin/model/evict")
-
-    assert warm.status_code == 200
-    assert warm.json()["status"] == "warm"
-    assert evict.status_code == 200
-    assert evict.json()["status"] == "evicted"
-
-
 async def test_admin_reset_provider_endpoint(client, services):
     """The manual escape hatch for a hung/errored provider."""
     services.model_manager.mark_error("Synthesis timed out")
@@ -150,9 +141,199 @@ async def test_create_job_preferences_default_to_unset(client):
     }
 
 
+async def test_model_catalog_exposes_all_supported_packages(client):
+    response = await client.get("/api/models")
+
+    assert response.status_code == 200
+    models = response.json()
+    assert {model["id"] for model in models} == {
+        "qwen3_tts_0_6b_base_q8_0",
+        "qwen3_tts_0_6b_base_bf16",
+        "qwen3_tts_1_7b_base_q8_0",
+        "qwen3_tts_1_7b_base_bf16",
+    }
+    assert sum(model["is_default"] for model in models) == 1
+
+
+async def test_custom_voice_lifecycle_and_job_usage_guard(client):
+    created = await client.post(
+        "/api/voices",
+        data={
+            "display_name": "Private narrator",
+            "reference_text": "This is the exact reference transcript.",
+        },
+        files={
+            "file": (
+                "reference.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+
+    assert created.status_code == 201
+    voice = created.json()
+    assert voice["kind"] == "custom"
+    assert len(voice["compatible_model_ids"]) == 4
+
+    listed = await client.get("/api/voices")
+    assert any(item["id"] == voice["id"] for item in listed.json())
+
+    reference = await client.get(f"/api/voices/{voice['id']}/reference")
+    assert reference.status_code == 200
+    assert reference.headers["content-type"].startswith("audio/wav")
+
+    job = await client.post(
+        "/api/jobs",
+        data={
+            "text": "Hello from a private voice.",
+            "voice_id": voice["id"],
+            "model_id": "qwen3_tts_0_6b_base_q8_0",
+        },
+    )
+    assert job.status_code == 200
+
+    in_use = await client.delete(f"/api/voices/{voice['id']}")
+    assert in_use.status_code == 409
+
+
+async def test_custom_voice_can_be_renamed_and_deleted(client):
+    created = await client.post(
+        "/api/voices",
+        data={"display_name": "Draft name", "reference_text": "Reference transcript."},
+        files={
+            "file": (
+                "reference.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+    assert created.status_code == 201
+    voice_id = created.json()["id"]
+
+    duplicate = await client.post(
+        "/api/voices",
+        data={"display_name": "Draft name", "reference_text": "Another transcript."},
+        files={
+            "file": (
+                "duplicate.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+    assert duplicate.status_code == 409
+
+    renamed = await client.patch(f"/api/voices/{voice_id}", json={"display_name": "Finished name"})
+    assert renamed.status_code == 200
+    assert renamed.json()["display_name"] == "Finished name"
+
+    deleted = await client.delete(f"/api/voices/{voice_id}")
+    assert deleted.status_code == 204
+    assert (await client.get(f"/api/voices/{voice_id}/reference")).status_code == 404
+    assert all(item["id"] != voice_id for item in (await client.get("/api/voices")).json())
+
+
+async def test_custom_voices_are_isolated_between_accounts(client, app, services):
+    created = await client.post(
+        "/api/voices",
+        data={"display_name": "Owner only", "reference_text": "Private transcript."},
+        files={
+            "file": (
+                "private.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+    assert created.status_code == 201
+    voice_id = created.json()["id"]
+    services.scheduler._resident_voice_id = voice_id
+    assert (await client.get("/api/status")).json()["resident_voice_id"] == voice_id
+
+    account = await client.post(
+        "/api/admin/users",
+        json={
+            "username": "voice-reader",
+            "password": "a private voice password",
+            "is_admin": False,
+        },
+    )
+    assert account.status_code == 201
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as other:
+        login = await other.post(
+            "/api/auth/login",
+            json={"username": "voice-reader", "password": "a private voice password"},
+        )
+        assert login.status_code == 200
+        assert (await other.get("/api/status")).json()["resident_voice_id"] is None
+        assert all(item["id"] != voice_id for item in (await other.get("/api/voices")).json())
+        assert (await other.get(f"/api/voices/{voice_id}/reference")).status_code == 404
+        assert (
+            await other.patch(f"/api/voices/{voice_id}", json={"display_name": "Stolen"})
+        ).status_code == 404
+        assert (await other.delete(f"/api/voices/{voice_id}")).status_code == 404
+        job = await other.post(
+            "/api/jobs",
+            data={
+                "text": "This must not use another account's voice.",
+                "voice_id": voice_id,
+                "model_id": "qwen3_tts_0_6b_base_q8_0",
+            },
+        )
+        assert job.status_code == 404
+
+
+async def test_custom_voice_upload_requires_a_bounded_content_length(client):
+    async def chunked_body():
+        yield b"unbounded multipart body"
+
+    response = await client.post(
+        "/api/voices",
+        content=chunked_body(),
+        headers={"content-type": "multipart/form-data; boundary=missing"},
+    )
+
+    assert response.status_code == 411
+
+
+async def test_custom_voice_rejects_long_description(client):
+    response = await client.post(
+        "/api/voices",
+        data={
+            "display_name": "Too descriptive",
+            "description": "x" * 501,
+            "reference_text": "Reference transcript.",
+        },
+        files={
+            "file": (
+                "reference.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert "must not exceed 500" in response.json()["detail"]
+
+
+async def test_custom_voice_rejects_short_reference(client):
+    response = await client.post(
+        "/api/voices",
+        data={"display_name": "Too short", "reference_text": "Transcript"},
+        files={"file": ("short.wav", _build_wav_bytes(), "audio/wav")},
+    )
+
+    assert response.status_code == 400
+    assert "between 3 and 60 seconds" in response.json()["detail"]
+
+
 async def test_user_preferences_round_trip(client):
     """The account's model/voice and skip steps are remembered."""
-    payload = {"model_id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "voice_id": "howard"}
+    payload = {"model_id": "qwen3_tts_1_7b_base_q8_0", "voice_id": "howard"}
 
     updated = await client.put("/api/preferences", json=payload)
 
@@ -193,7 +374,7 @@ async def test_user_preferences_reject_unknown_model_or_voice(client):
     unknown_voice = await client.put(
         "/api/preferences",
         json={
-            "model_id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+            "model_id": "qwen3_tts_0_6b_base_q8_0",
             "voice_id": "does-not-exist",
         },
     )
@@ -245,22 +426,16 @@ async def test_admin_config_exposes_render_ahead_policy(client, services):
         ({"active_listener_timeout_seconds": 0}, "active_listener_timeout_seconds"),
     ],
 )
-async def test_admin_config_rejects_values_that_would_stall_rendering(
+async def test_admin_config_rejects_invalid_or_inference_owned_fields(
     client, services, payload, field
 ):
-    """Admin knobs are validated before they reach the scheduler.
-
-    `plan_ahead_chunks=0` used to be accepted and then never planned a chunk, and
-    a 0 batch candidate dispatched an empty batch: both froze rendering with no
-    error anywhere. An unknown device was stored verbatim and handed to the
-    provider. They now fail as a 422 that names the field.
-    """
+    """Invalid queue policy and audio.cpp-owned settings fail loudly."""
     before = services.settings.runtime.model_dump()
 
     response = await client.post("/api/admin/config", json=payload)
 
     assert response.status_code == 422
-    assert field in response.json()["detail"]
+    assert field in str(response.json()["detail"])
     # Nothing was applied, including the fields that were valid in the payload.
     assert services.settings.runtime.model_dump() == before
 
@@ -285,11 +460,11 @@ async def test_admin_config_update_is_atomic(client, services):
 
     response = await client.post(
         "/api/admin/config",
-        json={"idle_unload_seconds": 42, "plan_ahead_chunks": 0},
+        json={"max_prebuffer_seconds": 42, "plan_ahead_chunks": 0},
     )
 
     assert response.status_code == 422
-    assert services.settings.runtime.idle_unload_seconds == before["idle_unload_seconds"]
+    assert services.settings.runtime.max_prebuffer_seconds == before["max_prebuffer_seconds"]
     assert services.settings.runtime.plan_ahead_chunks == before["plan_ahead_chunks"]
 
 
@@ -720,13 +895,13 @@ async def test_create_job_with_custom_model_id(client, services):
         data={
             "text": "Hello world.",
             "voice_id": "howard",
-            "model_id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            "model_id": "qwen3_tts_1_7b_base_q8_0",
         },
     )
     assert response.status_code == 200
     job = response.json()["job"]
     assert job["voice_id"] == "howard"
-    assert job["model_id"] == "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+    assert job["model_id"] == "qwen3_tts_1_7b_base_q8_0"
 
 
 async def test_create_job_rejects_invalid_model_id(client, services):
@@ -757,67 +932,39 @@ async def test_delete_job_removes_export_source_files(client, services):
     assert not wav_path.parent.exists()
 
 
-# ─── Admin device config tests ────────────────────────────────────────
+# ─── Admin config events ───────────────────────────────────────────────
 
 
-async def test_admin_config_returns_default_device(client, services):
+async def test_admin_config_excludes_audio_cpp_owned_settings(client, services):
     response = await client.get("/api/admin/config")
+
     assert response.status_code == 200
     config = response.json()
-    assert "device" in config
-    assert config["device"] in {"auto", "cpu", "gpu"}
+    for field in (
+        "device",
+        "idle_unload_seconds",
+        "batch_candidates_small_model",
+        "vram_soft_limit_mb",
+        "model_load_timeout_seconds",
+        "dispatch_stall_seconds",
+    ):
+        assert field not in config
 
 
-async def test_admin_config_change_device_propagates_to_provider(client, services):
-    # Verify initial device is "auto" (the default)
-    assert services.settings.runtime.device == "auto"
-    assert services.provider._device == "auto"
-
-    # Update to "cpu"
-    response = await client.post("/api/admin/config", json={"device": "cpu"})
-    assert response.status_code == 200
-
-    # Both runtime config and provider should be updated
-    assert services.settings.runtime.device == "cpu"
-    assert services.provider._device == "cpu"
-
-    # Update to "gpu"
-    response = await client.post("/api/admin/config", json={"device": "gpu"})
-    assert response.status_code == 200
-
-    assert services.settings.runtime.device == "gpu"
-    assert services.provider._device == "gpu"
-
-
-async def test_admin_config_change_device_broadcasts_event(client, services):
+async def test_admin_config_change_broadcasts_event(client, services):
     ws = _FakeWebSocket()
     await services.hub.connect(ws, user_id=services.user_id, is_admin=True)
 
     try:
-        await client.post("/api/admin/config", json={"device": "cpu"})
+        response = await client.post("/api/admin/config", json={"target_buffer_seconds": 75})
     finally:
         await services.hub.disconnect(ws)
 
-    # Should have received an admin_config_updated event
+    assert response.status_code == 200
     config_events = [m for m in ws.messages if m.get("type") == "admin_config_updated"]
     assert len(config_events) >= 1
     payload = cast(dict[str, Any], config_events[-1].get("payload", {}))
-    assert payload.get("device") == "cpu"
-
-
-async def test_admin_config_change_device_resets_not_enough_vram_state(client, services):
-    """When device changes and model state is NOT_ENOUGH_VRAM, it should reset to UNLOADED."""
-    # Simulate NOT_ENOUGH_VRAM state
-    services.model_manager._state = "not_enough_vram"
-    services.model_manager._telemetry.set_model_state("not_enough_vram")
-
-    # Change device
-    response = await client.post("/api/admin/config", json={"device": "cpu"})
-
-    assert response.status_code == 200
-    # State should have been reset
-    assert services.model_manager.state == "unloaded"
-    assert services.model_manager._telemetry.snapshot()["model_state"] == "unloaded"
+    assert payload.get("target_buffer_seconds") == 75
 
 
 # ── Long documents ─────────────────────────────────────────
@@ -1064,14 +1211,7 @@ async def test_admin_queue_reports_active_batch_while_rendering(client, services
         del model_id
         started.set()
         await release.wait()
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=0,
-                allocated_vram_mb=0,
-            )
-            for chunk in chunks
-        ]
+        return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
     services.worker.render_batch = blocking_render
     task = asyncio.create_task(services.scheduler.run_once())
@@ -1108,14 +1248,7 @@ async def test_scheduler_state_broadcast_carries_active_batch(client, services):
         del model_id
         started.set()
         await release.wait()
-        return [
-            RenderedChunkResult(
-                duration_seconds=1.0,
-                reserved_vram_mb=0,
-                allocated_vram_mb=0,
-            )
-            for chunk in chunks
-        ]
+        return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
     services.worker.render_batch = blocking_render
     task = asyncio.create_task(services.scheduler.run_once())
@@ -1216,8 +1349,6 @@ async def test_admin_memory_http_and_live_events_use_the_same_named_measurements
         vram_total_mb=12288,
         vram_used_mb=10240,
         vram_free_mb=2048,
-        vram_reserved_mb=2048,
-        vram_allocated_mb=1536,
         ram_total_mb=65536,
         ram_available_mb=31744,
         ram_used_mb=33792,

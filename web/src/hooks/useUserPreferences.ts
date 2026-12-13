@@ -9,8 +9,8 @@ import type { UserPreferences } from "../types/api";
  * Fetched per form mount rather than cached in the app store: the create form
  * is short-lived (it opens in a dialog) and another tab may have changed the
  * preference in the meantime. `null` means "not loaded yet, or unavailable";
- * the form then falls back to the resident (GPU) choice, which is advisory UI
- * state and never blocks creating a job.
+ * the form then falls back to the scheduler affinity hint, which is advisory
+ * UI state and never blocks creating a job.
  */
 export function useUserPreferences(): UserPreferences | null {
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);

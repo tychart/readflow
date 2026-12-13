@@ -1,10 +1,10 @@
 # ReadFlow — API (Podman quadlet).
 #
-# GPU variant. For a CPU host use the `-cpu` image and drop the AddDevice line.
+# Inference is a separate private service; the API itself is CPU-only.
 [Unit]
 Description=ReadFlow API
-Wants=network-online.target readflow-pg.service
-After=network-online.target readflow-pg.service
+Wants=network-online.target readflow-pg.service readflow-audio-cpp.service
+After=network-online.target readflow-pg.service readflow-audio-cpp.service
 
 [Container]
 Image=ghcr.io/tychart/readflow-api:latest
@@ -14,26 +14,20 @@ ContainerName=readflow-api
 # container's namespace that would be the api itself).
 Network=readflow.network
 EnvironmentFile=%h/.config/readflow/readflow.env
-Environment=READFLOW_TTS_PROVIDER=qwen
+Environment=READFLOW_TTS_PROVIDER=audio_cpp
+Environment=READFLOW_AUDIO_CPP_URL=http://readflow-audio-cpp:8080
 Environment=READFLOW_MEDIA_DIR=/rendered-audio
 Environment=READFLOW_COOKIE_SECURE=auto
-Environment=HF_HOME=/home/readflow/.cache/huggingface
 # DATABASE_URL comes from readflow.env, e.g.
 #   DATABASE_URL=postgresql+psycopg://readflow:<password>@readflow-pg:5432/readflow
 #
-# PyTorch's shared-memory transport uses /dev/shm, and the 64 MB container
-# default is too small for model weights. `IPCNamespace=host` is the docker-era
-# workaround; a rootless install should not need the host's IPC namespace.
-ShmSize=2g
-# Model weights and rendered audio both outlive the container.
+# Rendered audio outlives the container.
 # `/rendered-audio` is a dedicated mount point, not a subdirectory of the app:
 # rendered audio is data, and the image only owns the directory so a fresh
 # volume inherits its ownership for the container's own UID.
-Volume=readflow-hf-cache:/home/readflow/.cache/huggingface
 Volume=readflow-media:/rendered-audio
 # Loopback only; `readflow-web` is the public entry point.
 PublishPort=127.0.0.1:8000:8000
-AddDevice=nvidia.com/gpu=all
 # The image runs `alembic upgrade head` here (server/docker-entrypoint.sh), so a
 # container start migrates the schema. Nothing else needs to.
 HealthCmd=python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"

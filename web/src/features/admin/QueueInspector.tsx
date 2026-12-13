@@ -104,15 +104,15 @@ function StatusChip({ status }: { status: string }) {
   );
 }
 
-function BatchStrip({
-  batch,
+function RequestStrip({
+  request,
   chunks,
   label,
   onSelect,
   live = false,
   elapsedSeconds = null,
 }: {
-  batch: QueueBatch;
+  request: QueueBatch;
   chunks: QueueChunk[];
   label: string;
   onSelect: (item: QueueChunk) => void;
@@ -120,9 +120,9 @@ function BatchStrip({
   elapsedSeconds?: number | null;
 }) {
   return (
-    // A labelled region, not just a styled box: it groups the batch summary
-    // with the chunks it is made of, and gives assistive tech (and the tests)
-    // one name for "the batch currently in flight".
+    // A labelled region, not just a styled box: it groups the request summary
+    // with its chunk and gives assistive tech (and tests) one name for the
+    // request currently in flight.
     <section
       aria-label={label}
       className={`mb-4 overflow-hidden rounded-lg border ${
@@ -139,8 +139,8 @@ function BatchStrip({
           {label}
         </span>
         <span className="text-xs text-[var(--ink-secondary)]">
-          {batch.chunk_count} chunk{batch.chunk_count === 1 ? "" : "s"} · voice{" "}
-          {batch.voice_id ?? "—"} · {batch.language ?? "—"}
+          {request.chunk_count} chunk{request.chunk_count === 1 ? "" : "s"} ·
+          voice {request.voice_id ?? "—"} · {request.language ?? "—"}
         </span>
         {elapsedSeconds != null && (
           <span className="text-xs text-[var(--ink-secondary)]">
@@ -407,16 +407,22 @@ export function QueueInspector() {
   }, [snapshot, selectedKey]);
 
   const voiceOptions = useMemo(() => {
-    const list = [...voices];
+    const list = voices.filter((voice) =>
+      selected ? voice.compatible_model_ids.includes(selected.model_id) : true,
+    );
     if (draftVoice && !list.some((voice) => voice.id === draftVoice)) {
       list.unshift({
         id: draftVoice,
         display_name: draftVoice,
         description: null,
+        kind: "builtin",
+        compatible_model_ids: selected ? [selected.model_id] : [],
+        reference_audio_seconds: null,
+        created_at: null,
       });
     }
     return list;
-  }, [voices, draftVoice]);
+  }, [voices, draftVoice, selected]);
 
   const runAction = useCallback(
     async (
@@ -504,7 +510,7 @@ export function QueueInspector() {
   // snapshot already carries (`is_rendering` / `in_next_batch`), so the strip
   // and the job lifecycle below can never disagree about what is in the batch.
   // `rank` is the scheduler's own dispatch order; sorting by it keeps the strip
-  // in the order the GPU will (or did) take the chunks.
+  // in the order inference will (or did) take the chunks.
   const batchChunks = useMemo(
     () => jobs.flatMap((group) => group.chunks),
     [jobs],
@@ -552,9 +558,8 @@ export function QueueInspector() {
           </h2>
           <p className="mt-1 max-w-3xl text-sm leading-relaxed text-[var(--ink-secondary)]">
             Every job's full chunk lifecycle — written, rendering, planned, and
-            how much text the planner has not reached yet. Priority bands, batch
-            grouping, and the predicted next batch come straight from the
-            scheduler.
+            how much text the planner has not reached yet. Priority bands and
+            the predicted next request come straight from the scheduler.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -573,8 +578,8 @@ export function QueueInspector() {
       </div>
 
       {activeBatch && (
-        <BatchStrip
-          batch={activeBatch}
+        <RequestStrip
+          request={activeBatch}
           chunks={renderingChunks}
           elapsedSeconds={elapsedSeconds}
           label="Rendering now"
@@ -583,8 +588,8 @@ export function QueueInspector() {
         />
       )}
       {!activeBatch && nextBatch && (
-        <BatchStrip
-          batch={nextBatch}
+        <RequestStrip
+          request={nextBatch}
           chunks={nextBatchChunks}
           label="Up next"
           onSelect={selectChunk}
@@ -684,7 +689,7 @@ export function QueueInspector() {
                     {selected.job_is_active_listening
                       ? "active listener"
                       : "not listening"}
-                    {selected.in_next_batch ? " · in next batch" : ""}
+                    {selected.in_next_batch ? " · up next" : ""}
                   </p>
                 </div>
               ) : (
