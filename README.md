@@ -121,7 +121,8 @@ real request still performs lazy model loading.
 - Bun (Node remains on `PATH` for Vite/Vitest/Playwright shims)
 - ffmpeg
 - Postgres 18, or Podman/Docker so `scripts/dev.sh` can start it
-- a separately running audio.cpp service for real synthesis
+- Podman or Docker for the pinned audio.cpp container, plus its four locked model
+  packages (`make install-models`) for real synthesis
 
 Install ReadFlow dependencies:
 
@@ -136,13 +137,19 @@ container.
 Run the API and web development servers:
 
 ```bash
-scripts/dev.sh             # real requests to READFLOW_AUDIO_CPP_URL
+scripts/dev.sh             # starts the pinned audio.cpp container too
 scripts/dev.sh --fake      # deterministic inference; no audio.cpp required
 ```
 
-The native default for `READFLOW_AUDIO_CPP_URL` is
-`http://127.0.0.1:8083`. The Compose files override it with the private service
-name `http://audio-cpp:8080`.
+The real provider is a container `scripts/dev.sh` owns the same way it owns the
+Postgres one: it pulls the pinned image, mounts `deploy/audio-cpp/server.json`
+as the registry and `READFLOW_AUDIO_CPP_MODELS_DIR` read-only, publishes it on
+loopback, reuses it on the next start, and removes it with
+`scripts/dev.sh stop --with-audio`. It refuses to start when a locked package is
+missing instead of failing the first request. A `READFLOW_AUDIO_CPP_URL` that is
+not loopback is treated as an external service and is never started or stopped
+by the script; the Compose files use the private service name
+`http://audio-cpp:8080` instead.
 
 Useful commands:
 

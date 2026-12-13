@@ -4,7 +4,7 @@
 #
 # Brings the whole app up from one terminal, both halves hot-reloading:
 #   api   FastAPI/uvicorn on http://localhost:8000  (uv, --reload; sends real
-#         synthesis requests to the separately managed audio.cpp service)
+#         synthesis requests to the pinned audio.cpp container it starts)
 #   web   Vite on http://localhost:5173             (bun, HMR, /api proxied to :8000)
 #         and on 0.0.0.0, so a phone or tablet on the same network can use it.
 #         The api itself stays loopback-only and is reached through Vite's proxy.
@@ -24,8 +24,10 @@
 # Usage:
 #   scripts/dev.sh [start]     start api + web, then follow logs. Ctrl-C stops both.
 #   scripts/dev.sh restart     stop a running stack, then start a fresh one
-#   scripts/dev.sh stop        stop the api + web processes started here
-#   scripts/dev.sh status      show what is up (ports, database, how it was started)
+#   scripts/dev.sh stop        stop the api + web processes started here (the
+#                              database and audio.cpp containers stay; remove them
+#                              with --with-db / --with-audio)
+#   scripts/dev.sh status      show what is up (ports, database, inference)
 #   scripts/dev.sh logs        tail the api + web logs without starting anything
 #   scripts/dev.sh test        make test       (web: bun/vitest · server: uv/pytest)
 #   scripts/dev.sh test-e2e    make test-e2e   (Playwright)
@@ -36,8 +38,8 @@
 # Switches (env-var equivalent in brackets):
 #   --fake              boot with READFLOW_TTS_PROVIDER=fake — instant,
 #                       deterministic audio                           [DEV_PROVIDER=fake]
-#   --real              use the separately running audio.cpp service
-#                                                                     [DEV_PROVIDER=audio_cpp]
+#   --real              run the pinned audio.cpp inference container, which
+#                       this script starts and owns             [DEV_PROVIDER=audio_cpp]
 #   --localhost         bind the web dev server to loopback only, so nothing
 #                       else on the network can reach it         [DEV_WEB_HOST=localhost]
 #   --no-follow         start in the background, don't tail logs       [DEV_NO_FOLLOW=1]
@@ -46,6 +48,9 @@
 #   --access-log        show uvicorn per-request access logs           [DEV_ACCESS_LOG=1]
 #   --memory            use the in-memory adapter: no database         [DEV_MEMORY=1]
 #   --with-db           with 'stop': also remove the dev Postgres container
+#   --with-audio        with 'stop': also remove the audio.cpp container
+#   --cpu               run audio.cpp on its CPU image instead of CUDA
+#                                                              [DEV_AUDIO_BACKEND=cpu]
 #   --wipe-db           delete every row: drop and recreate the schema, then
 #                       migrate again. Combine with 'stop --with-db' to delete
 #                       the dev volume as well, so the next start builds a
@@ -65,6 +70,15 @@
 #     Starting the stack rotates the previous api.log/web.log into
 #     .dev-logs/archive/ (newest DEV_LOG_RETENTION=10 kept per stream) so an
 #     earlier failure is still diagnosable.
+#   * Inference is a container this script owns, exactly like the dev database:
+#     one named container (`readflow-dev-audio-cpp`), reused when it already
+#     exists, left running across `stop`, and removed by `stop --with-audio`.
+#     The image, model root and backend are the values the Compose files read
+#     (READFLOW_AUDIO_CPP_IMAGE, READFLOW_AUDIO_CPP_MODELS_DIR,
+#     DEV_AUDIO_BACKEND=cuda|cpu), so a native run and a container run cannot
+#     disagree about what is pinned. The four locked packages must be installed
+#     first (`make install-models`). A READFLOW_AUDIO_CPP_URL that is not
+#     loopback is an external service and is never started or stopped here.
 #   * Nothing is ever killed by pattern — only the pids this script recorded, each
 #     in its own session so `uvicorn --reload`'s children go with it.
 #   * `uv sync` is the only operation that changes an existing Python environment.
@@ -130,6 +144,22 @@ PG_DB="${POSTGRES_DB:-readflow}"
 database_url="${DATABASE_URL:-postgresql+psycopg://${PG_USER}:${PG_PASSWORD}@127.0.0.1:5432/${PG_DB}}"
 db_started_here=0
 db_mode=""
+
+# --- inference (audio.cpp) ---------------------------------------------------
+# One named container this script owns, started on demand like the dev database
+# and removed by `stop --with-audio`. AUDIO_IMAGE is picked after the switches
+# are parsed, because `--cpu` (DEV_AUDIO_BACKEND) selects a different pinned
+# image. A relative model root is resolved against the repo, so the bind mount
+# does not depend on the caller's working directory.
+AUDIO_CONTAINER="${DEV_AUDIO_CONTAINER:-readflow-dev-audio-cpp}"
+AUDIO_CONFIG="$ROOT/deploy/audio-cpp/server.json"
+AUDIO_MODELS_DIR="${READFLOW_AUDIO_CPP_MODELS_DIR:-$ROOT/data/audio-cpp-models}"
+[[ $AUDIO_MODELS_DIR == /* ]] || AUDIO_MODELS_DIR="$ROOT/${AUDIO_MODELS_DIR#./}"
+AUDIO_IMAGE=""
+audio_backend="${DEV_AUDIO_BACKEND:-cuda}"
+audio_cpp_url="${READFLOW_AUDIO_CPP_URL:-http://127.0.0.1:8083}"
+audio_mode=""
+with_audio=0
 
 # --- output ------------------------------------------------------------------
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
@@ -332,6 +362,9 @@ state_get() {
 state_write() {
   {
     printf 'provider %s\n' "$provider"
+    if [[ $provider == audio_cpp ]]; then
+      printf 'audio_url %s\n' "$audio_cpp_url"
+    fi
     printf 'api_port %s\n' "$api_port"
     printf 'web_port %s\n' "$web_port"
     printf 'web_host %s\n' "$web_host"
@@ -420,17 +453,19 @@ preflight() {
 }
 
 # --- database ----------------------------------------------------------------
-db_host_port() {
-  # Extract host:port from a SQLAlchemy URL without needing python.
-  local url=$1
+# url_host_port <url> <default-port> — host and port without needing python.
+url_host_port() {
+  local url=$1 default_port=$2
   local rest=${url#*://}
   local authority=${rest%%/*}
   authority=${authority##*@}
   local host=${authority%%:*}
   local port=${authority##*:}
-  [[ $host == "$authority" ]] && port=5432
+  [[ $host == "$authority" ]] && port=$default_port
   printf '%s %s\n' "$host" "$port"
 }
+
+db_host_port() { url_host_port "$1" 5432; }
 
 db_is_local() {
   local parsed host port
@@ -583,6 +618,154 @@ stop_database() {
     else
       ok "removed the dev postgres container (the $PG_VOLUME volume is kept)"
     fi
+  fi
+}
+
+# --- inference (audio.cpp) ---------------------------------------------------
+# The pinned inference service is started the same way the dev database is: one
+# named container this script owns, reused when it already exists, and removed
+# with `stop --with-audio`. Compose runs it on a private network instead; a
+# native api can only reach it through a published loopback port.
+
+# "host port" for the configured URL, using the scheme's default port when the
+# URL omits one (a URL without :8083 must not publish 8083).
+audio_cpp_host_port() {
+  local default_port=80
+  [[ $audio_cpp_url == https://* ]] && default_port=443
+  url_host_port "$audio_cpp_url" "$default_port"
+}
+
+audio_cpp_url_local() {
+  local host
+  host=$(audio_cpp_host_port)
+  host=${host%% *}
+  [[ $host == 127.0.0.1 || $host == localhost || $host == "::1" ]]
+}
+
+audio_cpp_ready() { code_2xx "$(http_status "$audio_cpp_url/health")"; }
+
+audio_cpp_container_running() {
+  local engine; engine=$(container_engine)
+  [[ -n $engine ]] || return 1
+  "$engine" container inspect -f '{{.State.Running}}' "$AUDIO_CONTAINER" 2>/dev/null | grep -qx true
+}
+
+# Packages the checked-in registry names that are not on disk. audio.cpp starts
+# happily with an empty /models and then fails the first request, which is the
+# worst possible place to discover a missing 3 GB package.
+audio_cpp_missing_models() {
+  local rel
+  while IFS= read -r rel; do
+    [[ -f $AUDIO_MODELS_DIR/${rel#/models/} ]] || printf '%s\n' "${rel#/models/}"
+  done < <(grep -o '"/models/[^"]\+"' "$AUDIO_CONFIG" 2>/dev/null | tr -d '"' || true)
+}
+
+# The usual reason a GPU container will not start on a driver-updated host.
+# Regenerating the CDI spec is privileged, so this only prints the command.
+audio_cdi_hint() {
+  printf '    on a GPU host the usual cause is a stale CDI spec after a driver update:\n' >&2
+  printf '      sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml\n' >&2
+  printf '    or run the CPU backend:  %sDEV_AUDIO_BACKEND=cpu scripts/dev.sh%s\n' "$BOLD" "$OFF" >&2
+}
+
+ensure_audio_cpp() {
+  if [[ $provider == fake ]]; then
+    audio_mode=fake
+    return 0
+  fi
+
+  # Anything that is not loopback belongs to the operator (a Compose service, a
+  # remote host, a hand-started container): ReadFlow must not touch it.
+  if ! audio_cpp_url_local; then
+    audio_mode=external
+    info "inference: ${BOLD}external${OFF} ${DIM}${audio_cpp_url}${OFF}"
+    if audio_cpp_ready; then
+      ok "the external audio.cpp is reachable"
+    else
+      warn "audio.cpp is not reachable at $audio_cpp_url"
+      hint "this script never manages a non-loopback service; start that one yourself"
+    fi
+    return 0
+  fi
+
+  audio_mode=managed
+  local engine parsed port missing
+  engine=$(container_engine)
+  [[ -n $engine ]] || die "no podman or docker to start audio.cpp — or pass --fake to work without inference"
+  parsed=$(audio_cpp_host_port)
+  port=${parsed##* }
+
+  if [[ ! -f $AUDIO_CONFIG ]]; then
+    die "the audio.cpp model registry is missing: $AUDIO_CONFIG"
+  fi
+  missing=$(audio_cpp_missing_models)
+  if [[ -n $missing ]]; then
+    printf '  %s✖%s audio.cpp model packages are missing from %s\n' "$C_BAD" "$OFF" "$AUDIO_MODELS_DIR" >&2
+    printf '%s\n' "$missing" | sed 's/^/      /' >&2
+    die "install them with ${BOLD}make install-models${OFF} (about 11.4 GB), or point
+  READFLOW_AUDIO_CPP_MODELS_DIR at a registry that already has them"
+  fi
+
+  if port_open "$port"; then
+    if audio_cpp_container_running; then
+      ok "inference: audio.cpp already up ${DIM}($AUDIO_CONTAINER on :$port)${OFF}"
+    else
+      warn "something else listens on :$port — not starting the dev audio.cpp"
+      hint "port :$port belongs to pid $(port_owner "$port") — not started by this script"
+    fi
+    return 0
+  fi
+
+  if ! "$engine" image inspect "$AUDIO_IMAGE" >/dev/null 2>&1; then
+    info "pulling the pinned audio.cpp image ${DIM}($audio_backend backend, several GB)${OFF}"
+    "$engine" pull "$AUDIO_IMAGE" >/dev/null || die "could not pull $AUDIO_IMAGE"
+  fi
+
+  # Mirror of the compose service (deploy/audio-cpp/server.json is the registry,
+  # models are read-only, audio.cpp owns loading and idle unload), plus the
+  # loopback port a native api needs.
+  local device_args=()
+  [[ $audio_backend == cpu ]] || device_args=(--device nvidia.com/gpu=all)
+  local audio_cmd=(
+    server --config /etc/audio-cpp/server.json
+    --host 0.0.0.0 --port 8080
+    --backend "$audio_backend" --models-root /models
+    --idle-unload-ms 300000 --max-loaded-models 1 --min-free-memory-mb 512
+    --no-ui --log
+  )
+  local output
+  if "$engine" container inspect "$AUDIO_CONTAINER" >/dev/null 2>&1; then
+    info "starting the dev audio.cpp container ${DIM}($AUDIO_CONTAINER)${OFF}"
+    output=$("$engine" start "$AUDIO_CONTAINER" 2>&1) || {
+      printf '%s\n' "$output" >&2
+      die "could not start $AUDIO_CONTAINER (recreate it with: scripts/dev.sh stop --with-audio)"
+    }
+  else
+    info "starting the dev audio.cpp container ${DIM}($AUDIO_CONTAINER, $audio_backend on :$port)${OFF}"
+    output=$("$engine" run -d --name "$AUDIO_CONTAINER" \
+      -p "127.0.0.1:$port:8080" \
+      -v "$AUDIO_CONFIG:/etc/audio-cpp/server.json:ro,Z" \
+      -v "$AUDIO_MODELS_DIR:/models:ro,Z" \
+      "${device_args[@]}" \
+      "$AUDIO_IMAGE" "${audio_cmd[@]}" 2>&1) || {
+      printf '%s\n' "$output" >&2
+      audio_cdi_hint
+      die "could not start audio.cpp"
+    }
+  fi
+
+  if ! wait_ready "audio.cpp ready on $audio_cpp_url" 60 audio_cpp_ready; then
+    "$engine" logs --tail 20 "$AUDIO_CONTAINER" 2>&1 | sed 's/^/      /' >&2
+    die "audio.cpp did not become healthy — see the log above"
+  fi
+}
+
+remove_audio_cpp() {
+  local engine; engine=$(container_engine)
+  [[ -n $engine ]] || return 0
+  if "$engine" container inspect "$AUDIO_CONTAINER" >/dev/null 2>&1; then
+    "$engine" rm -f "$AUDIO_CONTAINER" >/dev/null 2>&1 || true
+    ok "removed the dev audio.cpp container (${AUDIO_CONTAINER})"
   fi
 }
 
@@ -848,6 +1031,7 @@ start() {
   trap startup_signal INT TERM
   ensure_database
   ((wipe_db)) && wipe_database
+  ensure_audio_cpp
   start_api
 
   # A browser tab from the previous run reconnects as soon as Vite comes back.
@@ -945,6 +1129,18 @@ start() {
   box_row "web" "$web_plain" "$web_txt"
   [[ -n $lan_plain ]] && box_row "network" "$lan_plain" "$lan_txt"
   box_row "provider" "$provider_txt" "$provider_shown"
+  if [[ $audio_mode == managed ]]; then
+    box_row "inference" "● up  $audio_cpp_url  ($AUDIO_CONTAINER)" \
+      "${C_OK}● up${OFF}  $audio_cpp_url  ${DIM}($AUDIO_CONTAINER)${OFF}"
+  elif [[ $audio_mode == external ]]; then
+    if audio_cpp_ready; then
+      box_row "inference" "● up  $audio_cpp_url  (external)" \
+        "${C_OK}● up${OFF}  $audio_cpp_url  ${DIM}(external)${OFF}"
+    else
+      box_row "inference" "○ down $audio_cpp_url  (external)" \
+        "${C_BAD}○ down${OFF} $audio_cpp_url  ${DIM}(external)${OFF}"
+    fi
+  fi
   box_row "logs" ".dev-logs/" "${DIM}.dev-logs/${OFF}"
   box_close
   if ((!no_server)) && [[ $provider != fake ]]; then
@@ -1040,6 +1236,22 @@ status() {
   if [[ -n $(state_get provider) ]]; then
     local sp; sp=$(state_get provider)
     box_row "provider" "$sp" "${BOLD}$sp${OFF}"
+    if [[ $sp == audio_cpp ]]; then
+      local a_url a_plain a_txt
+      a_url=$(state_get audio_url); [[ -n $a_url ]] || a_url=$audio_cpp_url
+      if code_2xx "$(http_status "$a_url/health")"; then
+        a_plain="● up   $a_url"
+        a_txt="${C_OK}● up${OFF}   $a_url"
+        if audio_cpp_container_running; then
+          a_plain+="  ($AUDIO_CONTAINER)"
+          a_txt+="  ${DIM}($AUDIO_CONTAINER)${OFF}"
+        fi
+      else
+        a_plain="○ down $a_url"
+        a_txt="${C_BAD}○ down${OFF} $a_url"
+      fi
+      box_row "inference" "$a_plain" "$a_txt"
+    fi
   fi
   local s_db s_db_url
   s_db=$(state_get database)
@@ -1116,6 +1328,8 @@ while ((i < ${#args[@]})); do
     --access-log) access_log=1 ;;
     --memory) memory_mode=1 ;;
     --with-db) with_db=1 ;;
+    --with-audio) with_audio=1 ;;
+    --cpu) audio_backend=cpu ;;
     --wipe-db) wipe_db=1 ;;
     -*) die "unknown option '$a' — try 'scripts/dev.sh help'" ;;
     *) die "unknown command '$a' — try 'scripts/dev.sh help'" ;;
@@ -1128,11 +1342,22 @@ case "$provider" in
   *) die "DEV_PROVIDER must be 'audio_cpp' or 'fake' (got '$provider')" ;;
 esac
 
+# The Compose files pin two images (GPU and CPU); the backend selects which.
+case "$audio_backend" in
+  cuda)
+    AUDIO_IMAGE="${READFLOW_AUDIO_CPP_IMAGE:-ghcr.io/0xshug0/audio.cpp@sha256:57af55e5b1d8a5e5eec4bedefaf635a506ee900bd3c7f70f6bda50f36831be37}"
+    ;;
+  cpu)
+    AUDIO_IMAGE="${READFLOW_AUDIO_CPP_CPU_IMAGE:-ghcr.io/0xshug0/audio.cpp@sha256:1e7bb0ec1888b088939f1551afb2ec2a004d7bc277e61c0c9762fe79782d9de4}"
+    ;;
+  *) die "DEV_AUDIO_BACKEND must be 'cuda' or 'cpu' (got '$audio_backend')" ;;
+esac
+
 case "$cmd" in
   start | up) start ;;
   # With --with-db the volume is gone, so removing it *is* the wipe.
-  stop) stop; ((with_db)) && stop_database; ((wipe_db && !with_db)) && wipe_database; exit 0 ;;
-  restart) stop; ((with_db)) && stop_database; start ;;
+  stop) stop; ((with_db)) && stop_database; ((with_audio)) && remove_audio_cpp; ((wipe_db && !with_db)) && wipe_database; exit 0 ;;
+  restart) stop; ((with_db)) && stop_database; ((with_audio)) && remove_audio_cpp; start ;;
   status) status ;;
   logs) logs ;;
   test) make_target test ;;

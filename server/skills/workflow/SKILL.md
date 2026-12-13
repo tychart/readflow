@@ -39,7 +39,9 @@ transaction, auth, job, library, progress, preference, or custom-voice changes.
 `make test-real-model` selects the gated `audio_cpp` integration test. It expects
 a reachable audio.cpp service at `READFLOW_AUDIO_CPP_URL` (default
 `http://127.0.0.1:8083`) with the configured model registry and voice files
-available to ReadFlow. CUDA and model lifecycle belong to audio.cpp, not the
+available to ReadFlow. `scripts/dev.sh` starts that pinned container on loopback
+(`scripts/dev.sh stop --with-audio` removes it), which is the cheapest way to
+bring one up for this test. CUDA and model lifecycle belong to audio.cpp, not the
 ReadFlow Python environment.
 
 The test makes a real HTTP synthesis request and validates the returned WAV. It

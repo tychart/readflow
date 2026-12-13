@@ -2569,15 +2569,36 @@ not `uvicorn` by hand, not `bun run dev` — is the canonical local run path. Ke
 in docs and in any new tooling.
 
 Shape: `start` (default) · `restart` · `stop` · `status` · `logs` · `test` · `test-e2e` ·
-`lint` · `typecheck` · `help`, plus `--fake`/`--real`, `--localhost`, `--no-server`,
-`--no-web`, `--no-follow`, `--access-log`.
+`lint` · `typecheck` · `help`, plus `--fake`/`--real`, `--cpu`, `--localhost`,
+`--no-server`, `--no-web`, `--no-follow`, `--access-log`, `--memory`, `--with-db`,
+`--with-audio`, `--wipe-db`.
 
 Design rules that are deliberate and easy to break:
 
 - **Provider defaults to `audio_cpp` (real).** `--fake` (or `DEV_PROVIDER=fake`) is the
   opt-in for inference-free UI work; the env var is exported to the child process
   explicitly, so an inherited value cannot leak the other way. `--real` selects the
-  private audio.cpp HTTP provider and expects that service to be running separately.
+  private audio.cpp HTTP provider.
+- **Inference is a container the script owns, exactly like the dev database.** One named
+  container (`readflow-dev-audio-cpp`), started on demand, reused when it already exists,
+  left running across `stop` (the same rule as `readflow-dev-pg`), removed by
+  `stop --with-audio`. It mirrors the `audio-cpp` Compose service — same pinned image
+  (`READFLOW_AUDIO_CPP_IMAGE`, or `READFLOW_AUDIO_CPP_CPU_IMAGE` with
+  `DEV_AUDIO_BACKEND=cpu`/`--cpu`), same `deploy/audio-cpp/server.json` registry, same
+  read-only `READFLOW_AUDIO_CPP_MODELS_DIR`, same `--idle-unload-ms`/`--max-loaded-models`/
+  `--no-ui` flags — plus the loopback publish a native api needs. Compose keeps the service
+  private on its own network instead; the two must not drift apart, so change both together.
+- **Only a loopback `READFLOW_AUDIO_CPP_URL` is managed.** Anything else (the Compose
+  hostname, a remote host, a hand-started container) is reported as external and is never
+  started, stopped or removed by this script.
+- **Model packages are checked before the container starts.** `audio_cpp_missing_models`
+  reads the registry and names every missing GGUF, because audio.cpp boots happily against
+  an empty `/models` and only fails the first request. The failure exits with
+  `make install-models` (or a different `READFLOW_AUDIO_CPP_MODELS_DIR`) as the fix.
+- **A failed GPU start prints the CDI command instead of running it.** A stale CDI spec
+  after a driver update is the usual cause; regenerating it is privileged, so the script
+  only prints `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml` and suggests
+  `DEV_AUDIO_BACKEND=cpu`.
 - **Ports are hardcoded 8000/5173** and are *not* configurable on purpose: Vite's proxy
   target is compiled against 8000, so an `--api-port` flag would silently desynchronize the
   two halves. A busy port is reported (with `ss`-derived owner pid) and left alone.
@@ -2783,9 +2804,9 @@ uv sync --group dev
 ### Run the whole app (the normal path)
 
 ```bash
-scripts/dev.sh              # api + web, private audio.cpp HTTP provider
+scripts/dev.sh              # api + web + the pinned audio.cpp container
 scripts/dev.sh --fake       # api + web, deterministic provider; no inference service
-scripts/dev.sh status|logs|restart|stop
+scripts/dev.sh status|logs|restart|stop   # stop --with-audio removes the container
 ```
 
 ### Run backend alone
@@ -2813,7 +2834,11 @@ bun run dev
 
 Current useful env vars:
 
-- `READFLOW_TTS_PROVIDER=qwen|fake`
+- `READFLOW_TTS_PROVIDER=audio_cpp|fake`
+- `READFLOW_AUDIO_CPP_URL=<url>` (native default `http://127.0.0.1:8083`; a loopback
+  URL is the container `scripts/dev.sh` starts, anything else is external)
+- `READFLOW_AUDIO_CPP_MODELS_DIR=<path>` (the four locked GGUF packages the container
+  mounts read-only; `DEV_AUDIO_BACKEND=cpu` swaps in the pinned CPU image)
 - `READFLOW_SCHEDULER_AUTOSTART=true|false`
 - `READFLOW_MEDIA_DIR=<path>` (**required**: rendered audio must live on a path that
   survives a restart; `MediaStore` raises `MediaDirNotConfiguredError` with an
