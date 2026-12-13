@@ -6,7 +6,7 @@ import { api } from "../../lib/api";
 import { formatDateTime } from "../../lib/time";
 import { useAppStore } from "../../state/store";
 import type { LibrarySnapshot, TrashEntry } from "../../types/api";
-import { LibraryShell } from "./LibraryShell";
+import { AppShell } from "./AppShell";
 
 type ConfirmState = {
   kind: "purge";
@@ -134,11 +134,7 @@ export function TrashPage() {
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-6 md:px-6 md:py-8">
-      <LibraryShell
-        currentFolderId={null}
-        currentPage="trash"
-        snapshot={snapshot}
-      >
+      <AppShell currentFolderId={null} currentPage="trash" snapshot={snapshot}>
         <div className="w-full max-w-3xl">
           {heading}
 
@@ -263,7 +259,7 @@ export function TrashPage() {
             </div>
           ) : null}
         </div>
-      </LibraryShell>
+      </AppShell>
 
       {confirm ? (
         <ConfirmDialog

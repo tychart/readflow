@@ -30,9 +30,8 @@ from app.core.identity import (
     DEFAULT_USER_USERNAME,
 )
 from app.core.time import utc_now
-from app.db.models import CustomVoice, Session, User
+from app.db.models import Session, User, Voice
 from app.db.protocols import (
-    CustomVoiceRepository,
     FolderRepository,
     JobRepository,
     JobSourceRepository,
@@ -41,6 +40,7 @@ from app.db.protocols import (
     TrashRepository,
     UnitOfWork,
     UserRepository,
+    VoiceRepository,
 )
 from app.jobs.models import ChunkRecord, ChunkStatus, Job, JobStatus, JobSummary
 from app.library.models import Folder, JobProgress, TrashEntry
@@ -160,45 +160,65 @@ class MemorySessionRepository:
         return [row for row in self._table.values() if row.user_id == user_id]
 
 
-class MemoryCustomVoiceRepository:
+class MemoryVoiceRepository:
     def __init__(
         self,
-        rows: dict[object, CustomVoice],
+        rows: dict[object, Voice],
         jobs: dict[object, Job],
         journal: Journal,
     ) -> None:
-        self._table: _RowTable[CustomVoice] = _RowTable(
-            rows, journal, key=lambda voice: voice.id, label="Custom voice"
+        self._table: _RowTable[Voice] = _RowTable(
+            rows, journal, key=lambda voice: voice.id, label="Voice"
         )
         self._jobs = jobs
 
-    async def add(self, voice: CustomVoice) -> None:
+    async def add(self, voice: Voice) -> None:
         if any(
             row.user_id == voice.user_id
             and row.display_name.casefold() == voice.display_name.casefold()
             for row in self._table.values()
         ):
-            raise ValueError("A custom voice with this name already exists")
+            raise ValueError("A voice with this name already exists")
+        if voice.seed_key is not None and any(
+            row.user_id == voice.user_id and row.seed_key == voice.seed_key
+            for row in self._table.values()
+        ):
+            raise ValueError("This example voice has already been seeded")
         self._table.add(voice)
 
-    async def save(self, voice: CustomVoice) -> None:
+    async def save(self, voice: Voice) -> None:
         if any(
             row.id != voice.id
             and row.user_id == voice.user_id
             and row.display_name.casefold() == voice.display_name.casefold()
             for row in self._table.values()
         ):
-            raise ValueError("A custom voice with this name already exists")
+            raise ValueError("A voice with this name already exists")
+        if voice.seed_key is not None and any(
+            row.id != voice.id and row.user_id == voice.user_id and row.seed_key == voice.seed_key
+            for row in self._table.values()
+        ):
+            raise ValueError("This example voice has already been seeded")
         self._table.save(voice)
 
-    async def get(self, user_id: str, voice_id: str) -> CustomVoice | None:
+    async def get(self, user_id: str, voice_id: str) -> Voice | None:
         voice = self._table.get(voice_id)
         return voice if voice is not None and voice.user_id == user_id else None
 
-    async def get_any(self, voice_id: str) -> CustomVoice | None:
+    async def get_any(self, voice_id: str) -> Voice | None:
         return self._table.get(voice_id)
 
-    async def list(self, user_id: str) -> list[CustomVoice]:
+    async def get_by_seed_key(self, user_id: str, seed_key: str) -> Voice | None:
+        return next(
+            (
+                voice
+                for voice in self._table.values()
+                if voice.user_id == user_id and voice.seed_key == seed_key
+            ),
+            None,
+        )
+
+    async def list(self, user_id: str) -> list[Voice]:
         return sorted(
             (voice for voice in self._table.values() if voice.user_id == user_id),
             key=lambda voice: (voice.display_name.casefold(), voice.id),
@@ -476,7 +496,7 @@ class MemoryUnitOfWork:
         self,
         users: dict[object, User],
         sessions: dict[object, Session],
-        voices: dict[object, CustomVoice],
+        voices: dict[object, Voice],
         folders: dict[object, Folder],
         jobs: dict[object, Job],
         sources: dict[object, str],
@@ -486,9 +506,7 @@ class MemoryUnitOfWork:
         self._journal: Journal = []
         self.users: UserRepository = MemoryUserRepository(users, self._journal)
         self.sessions: SessionRepository = MemorySessionRepository(sessions, self._journal)
-        self.voices: CustomVoiceRepository = MemoryCustomVoiceRepository(
-            voices, jobs, self._journal
-        )
+        self.voices: VoiceRepository = MemoryVoiceRepository(voices, jobs, self._journal)
         self.folders: FolderRepository = MemoryFolderRepository(folders, self._journal)
         source_repository = MemoryJobSourceRepository(sources, self._journal)
         self.sources: JobSourceRepository = source_repository
@@ -533,7 +551,7 @@ class MemoryDatabase:
     def __init__(self, *, seed: bool = True) -> None:
         self._users: dict[object, User] = {}
         self._sessions: dict[object, Session] = {}
-        self._voices: dict[object, CustomVoice] = {}
+        self._voices: dict[object, Voice] = {}
         self._folders: dict[object, Folder] = {}
         self._jobs: dict[object, Job] = {}
         self._sources: dict[object, str] = {}

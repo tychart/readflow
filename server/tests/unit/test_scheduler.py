@@ -17,7 +17,7 @@ async def test_scheduler_prioritizes_active_listening_jobs_and_writes_media(serv
         source_text="This active job should get rendered first. " * 8,
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
+        voice_id=services.voice_ids["suzy"],
         title="Active",
     )
     passive = await services.jobs.create_job(
@@ -37,7 +37,7 @@ async def test_scheduler_prioritizes_active_listening_jobs_and_writes_media(serv
     assert active_after.total_chunks_completed >= 1
     assert passive_after.total_chunks_completed == 0
     assert active_after.status in {JobStatus.PLAYING, JobStatus.QUEUED, JobStatus.COMPLETED}
-    assert services.media_store.init_segment_path(active.id).exists()
+    assert services.media_store.init_segment_path("local", active.id).exists()
 
 
 async def test_scheduler_batches_one_voice_at_a_time(services):
@@ -45,7 +45,7 @@ async def test_scheduler_batches_one_voice_at_a_time(services):
         source_text="Short first job. " * 12,
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
+        voice_id=services.voice_ids["suzy"],
         title="First",
     )
     second = await services.jobs.create_job(
@@ -60,7 +60,8 @@ async def test_scheduler_batches_one_voice_at_a_time(services):
 
     captured_batches: list[list[str]] = []
 
-    async def fake_render_batch(model_id: str, chunks):
+    async def fake_render_batch(model_id: str, chunks, *, user_id: str):
+        del user_id
         del model_id
         captured_batches.append([chunk.voice_id for chunk in chunks])
         return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
@@ -82,7 +83,7 @@ async def _create_job(services, *, title: str, voice_id: str = "suzy"):
         source_text="Sentence one. Sentence two. Sentence three. " * 4,
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id=voice_id,
+        voice_id=services.voice_ids.get(voice_id, voice_id),
         title=title,
     )
 
@@ -96,13 +97,14 @@ async def _create_model_job(services, *, title: str, model_id: str, voice_id: st
         source_text="Sentence one. Sentence two. Sentence three. " * 4,
         source_kind="text",
         model_id=model_id,
-        voice_id=voice_id,
+        voice_id=services.voice_ids.get(voice_id, voice_id),
         title=title,
     )
 
 
 def _mark_model_resident(services, model_id: str, *, batches: int, voice_id: str = "suzy"):
     """Simulate a model having served `batches` batches."""
+    voice_id = services.voice_ids.get(voice_id, voice_id)
     services.model_manager._loaded_model_id = model_id
     services.model_manager._state = ModelState.WARM_IDLE
     services.scheduler._resident_model_id = model_id
@@ -319,7 +321,7 @@ async def test_active_batch_groups_rendering_chunks(services):
     assert batch.chunk_count == 3
     assert batch.model_id == job.model_id
     assert batch.language == "English"
-    assert batch.voice_id == "suzy"
+    assert batch.voice_id == services.voice_ids["suzy"]
     # Instants travel as ISO-8601 with an explicit `Z`.
     assert batch.started_at == "1970-01-01T00:01:40Z"
 
@@ -374,7 +376,7 @@ async def test_queue_snapshot_lists_version_history(services):
         text="revised text",
         char_start=0,
         char_end=12,
-        voice_id="suzy",
+        voice_id=services.voice_ids["suzy"],
         parent_index=0,
     )
 
@@ -422,7 +424,8 @@ async def test_scheduler_broadcasts_active_batch_at_batch_start(services):
     async def capture(envelope: dict) -> None:
         captured.append(envelope)
 
-    async def noop_render(model_id, chunks):
+    async def noop_render(model_id, chunks, *, user_id):
+        del model_id, user_id
         return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
     services.hub.broadcast_to_admins = capture
@@ -453,8 +456,8 @@ async def test_scheduler_requeues_chunks_dropped_by_partial_batch(services):
     for index in range(3):
         await _add_chunk(services, job, f"chunk number {index}")
 
-    async def partial_render(model_id, batch):
-        del model_id
+    async def partial_render(model_id, batch, *, user_id):
+        del model_id, user_id
         return [RenderedChunkResult(duration_seconds=1.0) for chunk in batch[:-1]]
 
     services.worker.render_batch = partial_render
@@ -628,7 +631,7 @@ async def test_plan_ahead_window_controls_planning(services):
         source_text="A sufficiently long sentence for planning. " * 200,
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
+        voice_id=services.voice_ids["suzy"],
         title="ahead window",
     )
     services.settings.runtime.plan_ahead_chunks = 3
@@ -644,7 +647,7 @@ async def _long_planning_job(services, *, title: str):
         source_text="A sufficiently long sentence for planning. " * 200,
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
+        voice_id=services.voice_ids["suzy"],
         title=title,
     )
 
@@ -801,7 +804,8 @@ async def test_batch_failure_retries_within_budget_then_skips_chunk(services):
     job = await _create_job(services, title="retry budget")
     await services.jobs.activate_job(job.id)
 
-    async def always_fails(model_id, batch):
+    async def always_fails(model_id, batch, *, user_id):
+        del model_id, user_id
         raise RuntimeError("ffmpeg exploded")
 
     services.worker.render_batch = always_fails  # type: ignore[method-assign]
@@ -862,7 +866,7 @@ async def _long_job(services, *, title: str, voice_id: str = "suzy"):
         source_text="A sufficiently long sentence for planning. " * 200,
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id=voice_id,
+        voice_id=services.voice_ids.get(voice_id, voice_id),
         title=title,
     )
 
@@ -874,7 +878,8 @@ async def test_plan_ahead_keeps_work_ready_for_serial_requests(services):
 
     rendered: dict[str, int] = {}
 
-    async def capture(model_id, chunks):
+    async def capture(model_id, chunks, *, user_id):
+        del model_id, user_id
         rendered["count"] = len(chunks)
         return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
 
@@ -1030,13 +1035,13 @@ async def test_voice_bias_then_rotation(services):
     ranked, _jobs_by_id = await _ranked(services)
     group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
     assert group_key is not None
-    assert group_key[2] == "suzy"
+    assert group_key[2] == services.voice_ids["suzy"]
 
     services.scheduler._batches_on_voice = services.settings.runtime.voice_residency_batches
     ranked, _jobs_by_id = await _ranked(services)
     group_key, _batch = services.scheduler._select_next_batch(ranked, _jobs_by_id)
     assert group_key is not None
-    assert group_key[2] == "howard"
+    assert group_key[2] == services.voice_ids["howard"]
 
 
 def test_residency_snapshot_clears_when_model_is_unloaded(services):

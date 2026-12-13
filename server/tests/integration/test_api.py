@@ -41,7 +41,7 @@ async def _seed_written_chunk(services, job, index: int):
         ChunkPlan(text=f"Chunk {index}", char_start=index * 10, char_end=index * 10 + 7),
     )
     duration_seconds = services.media_store.package_wav_chunk(
-        job.id, chunk.index, _build_wav_bytes()
+        "local", job.id, chunk.index, _build_wav_bytes()
     )
     await services.jobs.mark_chunk_written(chunk, duration_seconds=duration_seconds)
     return chunk
@@ -128,16 +128,24 @@ async def test_runtime_status_reports_residency(client, services):
     assert body["voice_residency_batches"] == 3
 
 
-async def test_create_job_preferences_default_to_unset(client):
+async def test_settings_default_to_documented_values(client, services):
     """Nothing is remembered until the user picks a model/voice."""
-    response = await client.get("/api/preferences")
+    response = await client.get("/api/settings")
 
     assert response.status_code == 200
     assert response.json() == {
         "model_id": None,
         "voice_id": None,
+        "default_voice_id": services.voice_ids["suzy"],
         "skip_back_seconds": 10,
         "skip_forward_seconds": 10,
+        "playback_rate": 1.0,
+        "continuous_play": True,
+        "motion_mode": "auto",
+        "show_conveyor": True,
+        "show_chunk_jump_buttons": True,
+        "smart_follow": False,
+        "conveyor_window_size": "auto",
     }
 
 
@@ -153,6 +161,59 @@ async def test_model_catalog_exposes_all_supported_packages(client):
         "qwen3_tts_1_7b_base_bf16",
     }
     assert sum(model["is_default"] for model in models) == 1
+
+
+async def test_every_account_starts_with_the_seeded_example_voices(client, services):
+    """Suzy and Howard are ordinary, owned voices — not shared built-ins."""
+    voices = (await client.get("/api/voices")).json()
+
+    assert {voice["id"] for voice in voices} == set(services.voice_ids.values())
+    for voice in voices:
+        assert len(voice["compatible_model_ids"]) == 4
+        assert voice["reference_text"]
+        assert (await client.get(f"/api/voices/{voice['id']}/reference")).status_code == 200
+
+
+async def test_voice_model_assignment_is_enforced(client):
+    restricted = await client.post(
+        "/api/voices",
+        data={
+            "display_name": "Small model only",
+            "reference_text": "Reference transcript for the small model.",
+            "model_ids": "qwen3_tts_0_6b_base_q8_0",
+        },
+        files={
+            "file": (
+                "reference.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+    assert restricted.status_code == 201
+    voice = restricted.json()
+    assert voice["compatible_model_ids"] == ["qwen3_tts_0_6b_base_q8_0"]
+
+    rejected = await client.post(
+        "/api/jobs",
+        data={
+            "text": "This model is not assigned to the voice.",
+            "voice_id": voice["id"],
+            "model_id": "qwen3_tts_1_7b_base_q8_0",
+        },
+    )
+    assert rejected.status_code == 400
+    assert "not assigned" in rejected.json()["detail"]
+
+    assigned = await client.post(
+        "/api/jobs",
+        data={
+            "text": "This model is assigned to the voice.",
+            "voice_id": voice["id"],
+            "model_id": "qwen3_tts_0_6b_base_q8_0",
+        },
+    )
+    assert assigned.status_code == 200
 
 
 async def test_custom_voice_lifecycle_and_job_usage_guard(client):
@@ -173,7 +234,7 @@ async def test_custom_voice_lifecycle_and_job_usage_guard(client):
 
     assert created.status_code == 201
     voice = created.json()
-    assert voice["kind"] == "custom"
+    assert voice["reference_text"] == "This is the exact reference transcript."
     assert len(voice["compatible_model_ids"]) == 4
 
     listed = await client.get("/api/voices")
@@ -195,6 +256,42 @@ async def test_custom_voice_lifecycle_and_job_usage_guard(client):
 
     in_use = await client.delete(f"/api/voices/{voice['id']}")
     assert in_use.status_code == 409
+
+
+async def test_voice_reference_can_be_replaced(client):
+    created = await client.post(
+        "/api/voices",
+        data={"display_name": "Replaceable", "reference_text": "First transcript."},
+        files={
+            "file": (
+                "reference.wav",
+                _build_wav_bytes(duration_frames=72_000),
+                "audio/wav",
+            )
+        },
+    )
+    assert created.status_code == 201
+    voice_id = created.json()["id"]
+
+    replaced = await client.put(
+        f"/api/voices/{voice_id}/reference",
+        data={"reference_text": "Second transcript."},
+        files={
+            "file": (
+                "new.wav",
+                _build_wav_bytes(duration_frames=96_000),
+                "audio/wav",
+            )
+        },
+    )
+
+    assert replaced.status_code == 200
+    body = replaced.json()
+    assert body["reference_text"] == "Second transcript."
+    assert body["reference_audio_seconds"] == 4.0
+    reference = await client.get(f"/api/voices/{voice_id}/reference")
+    assert reference.status_code == 200
+    assert len(reference.content) > 0
 
 
 async def test_custom_voice_can_be_renamed_and_deleted(client):
@@ -235,7 +332,7 @@ async def test_custom_voice_can_be_renamed_and_deleted(client):
     assert all(item["id"] != voice_id for item in (await client.get("/api/voices")).json())
 
 
-async def test_custom_voices_are_isolated_between_accounts(client, app, services):
+async def test_voices_are_isolated_between_accounts(client, app, services):
     created = await client.post(
         "/api/voices",
         data={"display_name": "Owner only", "reference_text": "Private transcript."},
@@ -331,48 +428,72 @@ async def test_custom_voice_rejects_short_reference(client):
     assert "between 3 and 60 seconds" in response.json()["detail"]
 
 
-async def test_user_preferences_round_trip(client):
-    """The account's model/voice and skip steps are remembered."""
-    payload = {"model_id": "qwen3_tts_1_7b_base_q8_0", "voice_id": "howard"}
+async def test_settings_round_trip(client, services):
+    """The account's model/voice, transport and reader preferences persist."""
+    voices = (await client.get("/api/voices")).json()
+    howard = next(voice for voice in voices if voice["id"] == services.voice_ids["howard"])
+    payload = {"model_id": "qwen3_tts_1_7b_base_q8_0", "voice_id": howard["id"]}
 
-    updated = await client.put("/api/preferences", json=payload)
+    updated = await client.put("/api/settings", json=payload)
 
     assert updated.status_code == 200
-    assert updated.json() == {
-        **payload,
-        "skip_back_seconds": 10,
-        "skip_forward_seconds": 10,
-    }
+    body = updated.json()
+    assert body["model_id"] == payload["model_id"]
+    assert body["voice_id"] == howard["id"]
+
     # A partial update only touches what it names.
     steps = await client.put(
-        "/api/preferences", json={"skip_back_seconds": 15, "skip_forward_seconds": 30}
+        "/api/settings",
+        json={
+            "skip_back_seconds": 15,
+            "skip_forward_seconds": 30,
+            "playback_rate": 1.25,
+            "continuous_play": False,
+            "motion_mode": "reduced",
+            "show_conveyor": False,
+            "show_chunk_jump_buttons": False,
+            "smart_follow": True,
+            "conveyor_window_size": "4",
+        },
     )
     assert steps.status_code == 200
-    assert (await client.get("/api/preferences")).json() == {
-        **payload,
-        "skip_back_seconds": 15,
-        "skip_forward_seconds": 30,
-    }
+    stored = (await client.get("/api/settings")).json()
+    assert stored["model_id"] == payload["model_id"]
+    assert stored["voice_id"] == howard["id"]
+    assert stored["skip_back_seconds"] == 15
+    assert stored["skip_forward_seconds"] == 30
+    assert stored["playback_rate"] == 1.25
+    assert stored["continuous_play"] is False
+    assert stored["motion_mode"] == "reduced"
+    assert stored["show_conveyor"] is False
+    assert stored["show_chunk_jump_buttons"] is False
+    assert stored["smart_follow"] is True
+    assert stored["conveyor_window_size"] == "4"
 
 
-async def test_user_preferences_reject_out_of_range_skip_steps(client):
+async def test_settings_reject_out_of_range_values(client):
     for payload in (
         {"skip_back_seconds": 0},
         {"skip_forward_seconds": 121},
+        {"playback_rate": 9},
+        {"motion_mode": "bouncy"},
+        {"conveyor_window_size": "7"},
     ):
-        response = await client.put("/api/preferences", json=payload)
+        response = await client.put("/api/settings", json=payload)
         assert response.status_code == 422
     # Nothing was stored.
-    assert (await client.get("/api/preferences")).json()["skip_back_seconds"] == 10
+    stored = (await client.get("/api/settings")).json()
+    assert stored["skip_back_seconds"] == 10
+    assert stored["playback_rate"] == 1.0
 
 
-async def test_user_preferences_reject_unknown_model_or_voice(client):
+async def test_settings_reject_unknown_model_or_voice(client):
     unknown_model = await client.put(
-        "/api/preferences",
-        json={"model_id": "Qwen/Not-A-Model", "voice_id": "suzy"},
+        "/api/settings",
+        json={"model_id": "Qwen/Not-A-Model"},
     )
     unknown_voice = await client.put(
-        "/api/preferences",
+        "/api/settings",
         json={
             "model_id": "qwen3_tts_0_6b_base_q8_0",
             "voice_id": "does-not-exist",
@@ -382,7 +503,7 @@ async def test_user_preferences_reject_unknown_model_or_voice(client):
     assert unknown_model.status_code == 400
     assert unknown_voice.status_code == 404
     # A rejected request stores nothing.
-    stored = (await client.get("/api/preferences")).json()
+    stored = (await client.get("/api/settings")).json()
     assert (stored["model_id"], stored["voice_id"]) == (None, None)
 
 
@@ -836,7 +957,7 @@ async def test_update_voice_requeues_pending_chunks_instead_of_discarding_them(c
         source_text="One. Two.",
         source_kind="text",
         model_id=services.settings.runtime.default_model_id,
-        voice_id="suzy",
+        voice_id=services.voice_ids["suzy"],
     )
     written = await services.jobs.add_planned_chunk(
         job.id, ChunkPlan(text="One.", char_start=0, char_end=4)
@@ -850,15 +971,15 @@ async def test_update_voice_requeues_pending_chunks_instead_of_discarding_them(c
 
     assert response.status_code == 200
     body = response.json()
-    assert body["voice_id"] == "howard"
+    assert body["voice_id"] == services.voice_ids["howard"]
     assert body["audio_epoch"] == 0
     chunks = {chunk["index"]: chunk for chunk in body["chunks"]}
     # Already-rendered audio keeps the voice it was rendered with.
     assert chunks[written.index]["status"] == "written"
-    assert chunks[written.index]["voice_id"] == "suzy"
+    assert chunks[written.index]["voice_id"] == services.voice_ids["suzy"]
     # The pending chunk is rebuilt with the new voice, not dropped.
     assert chunks[pending.index]["status"] == "planned"
-    assert chunks[pending.index]["voice_id"] == "howard"
+    assert chunks[pending.index]["voice_id"] == services.voice_ids["howard"]
 
 
 async def test_update_voice_can_rerender_written_audio_for_one_consistent_take(client, services):
@@ -881,11 +1002,11 @@ async def test_update_voice_can_rerender_written_audio_for_one_consistent_take(c
 
     assert response.status_code == 200
     body = response.json()
-    assert body["voice_id"] == "howard"
+    assert body["voice_id"] == services.voice_ids["howard"]
     assert body["audio_epoch"] == 1
     assert body["total_chunks_completed"] == 0
     assert body["chunks"][0]["status"] == "planned"
-    assert body["chunks"][0]["voice_id"] == "howard"
+    assert body["chunks"][0]["voice_id"] == services.voice_ids["howard"]
     assert body["chunks"][0]["segment_url"] is None
 
 
@@ -900,7 +1021,7 @@ async def test_create_job_with_custom_model_id(client, services):
     )
     assert response.status_code == 200
     job = response.json()["job"]
-    assert job["voice_id"] == "howard"
+    assert job["voice_id"] == services.voice_ids["howard"]
     assert job["model_id"] == "qwen3_tts_1_7b_base_q8_0"
 
 
@@ -922,7 +1043,7 @@ async def test_delete_job_removes_export_source_files(client, services):
         title="Delete me",
     )
     await _seed_written_chunk(services, job, 0)
-    wav_path = services.media_store.wav_path(job.id, 0)
+    wav_path = services.media_store.wav_path("local", job.id, 0)
 
     assert wav_path.exists()
 
@@ -1207,8 +1328,8 @@ async def test_admin_queue_reports_active_batch_while_rendering(client, services
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def blocking_render(model_id, chunks):
-        del model_id
+    async def blocking_render(model_id, chunks, *, user_id):
+        del model_id, user_id
         started.set()
         await release.wait()
         return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]
@@ -1221,7 +1342,7 @@ async def test_admin_queue_reports_active_batch_while_rendering(client, services
     payload = response.json()
     assert payload["active_batch"] is not None
     assert payload["active_batch"]["chunk_count"] >= 1
-    assert payload["active_batch"]["voice_id"] == "suzy"
+    assert payload["active_batch"]["voice_id"] == services.voice_ids["suzy"]
     assert payload["active_batch"]["started_at"] is not None
     assert any(item["is_rendering"] for item in _queue_chunks(payload))
 
@@ -1244,8 +1365,8 @@ async def test_scheduler_state_broadcast_carries_active_batch(client, services):
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def blocking_render(model_id, chunks):
-        del model_id
+    async def blocking_render(model_id, chunks, *, user_id):
+        del model_id, user_id
         started.set()
         await release.wait()
         return [RenderedChunkResult(duration_seconds=1.0) for chunk in chunks]

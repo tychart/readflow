@@ -18,7 +18,7 @@ from app.synthesis.provider import (
 )
 from app.telemetry.service import TelemetryService
 from app.voices.catalog import VoiceCatalog
-from app.voices.registry import VoicePrompt
+from app.voices.prompt import VoicePrompt
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ class SynthesisWorker:
         )
 
     async def render_batch(
-        self, model_id: str, chunks: list[ChunkRecord]
+        self, model_id: str, chunks: list[ChunkRecord], *, user_id: str
     ) -> list[RenderedChunkResult]:
         if not chunks:
             return []
@@ -95,7 +95,7 @@ class SynthesisWorker:
                     clipped,
                 )
                 self._telemetry.record_event("synthesis_truncated", {"chunk_indices": clipped})
-            packaged = await asyncio.to_thread(self._package_chunks, chunks, results)
+            packaged = await asyncio.to_thread(self._package_chunks, chunks, results, user_id)
             duration = monotonic() - start
             self._telemetry.record_batch(
                 batch_size=len(packaged),
@@ -107,7 +107,10 @@ class SynthesisWorker:
             await self._broadcast_model_state()
 
     def _package_chunks(
-        self, chunks: list[ChunkRecord], results: list[RawSynthesisResult]
+        self,
+        chunks: list[ChunkRecord],
+        results: list[RawSynthesisResult],
+        user_id: str,
     ) -> list[RenderedChunkResult]:
         """Package rendered WAVs into MP4 segments and peaks.
 
@@ -123,7 +126,7 @@ class SynthesisWorker:
             # reprocessed take overwrote the take it was meant to replace, so
             # switching back to the old version served the new audio.
             duration_seconds = self._media_store.package_wav_chunk(
-                chunk.job_id, chunk.index, result.wav_bytes, version=chunk.version
+                user_id, chunk.job_id, chunk.index, result.wav_bytes, version=chunk.version
             )
             packaged.append(RenderedChunkResult(duration_seconds=duration_seconds))
         return packaged

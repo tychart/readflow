@@ -25,7 +25,7 @@ from app.db.protocols import Database
 from app.jobs.manager import JobManager
 from app.library.progress_service import ProgressService
 from app.library.service import LibraryService
-from app.users.preferences import UserPreferencesService
+from app.users.settings import UserSettingsService
 from app.voices.service import VoiceService
 
 
@@ -36,7 +36,7 @@ class UserServices:
     jobs: JobManager
     library: LibraryService
     progress: ProgressService
-    preferences: UserPreferencesService
+    user_settings: UserSettingsService
     voices: VoiceService
 
     @property
@@ -61,7 +61,7 @@ def build_user_services(app_services: AppServices, user: User) -> UserServices:
             user_id=user.id,
             estimated_chars_per_second=app_services.settings.runtime.estimated_chars_per_second,
         ),
-        preferences=UserPreferencesService(database, user_id=user.id),
+        user_settings=UserSettingsService(database, user_id=user.id),
         voices=VoiceService(
             database,
             app_services.voice_store,

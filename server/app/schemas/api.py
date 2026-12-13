@@ -105,21 +105,30 @@ class ModelResponse(BaseModel):
     precision: str
     warnings: list[str] = Field(default_factory=list)
     is_default: bool = False
+    # Whether this package accepts a reference WAV + transcript. The voice
+    # editor only offers capable models.
+    supports_voice_cloning: bool = True
 
 
 class VoiceResponse(BaseModel):
     id: str
     display_name: str
     description: str | None
-    kind: Literal["builtin", "custom"] = "builtin"
+    reference_text: str
+    # The models this voice is assigned to; enforced when a job is created or
+    # its voice is changed.
     compatible_model_ids: list[str] = Field(default_factory=list)
     reference_audio_seconds: float | None = None
     created_at: str | None = None
 
 
-class CustomVoiceUpdateRequest(BaseModel):
-    display_name: str = Field(min_length=1, max_length=80)
+class VoiceUpdateRequest(BaseModel):
+    """Partial voice update. Omitted fields are left unchanged."""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
     description: str | None = Field(default=None, max_length=500)
+    reference_text: str | None = Field(default=None, min_length=1, max_length=4000)
+    model_ids: list[str] | None = None
 
 
 class UpdateVoiceRequest(BaseModel):
@@ -130,22 +139,39 @@ class UpdateVoiceRequest(BaseModel):
     rerender_written: bool = False
 
 
-class UserPreferencesResponse(BaseModel):
-    """Per-user preferences (model/voice null until the user has chosen)."""
+class UserSettingsResponse(BaseModel):
+    """One account's settings (model/voice null until the user has chosen)."""
 
     model_id: str | None = None
     voice_id: str | None = None
+    # The voice a new job uses when none is named (the account's seeded example,
+    # usually Suzy). Derived, never stored, so a deleted default re-resolves.
+    default_voice_id: str | None = None
     skip_back_seconds: int
     skip_forward_seconds: int
+    playback_rate: float
+    continuous_play: bool
+    motion_mode: Literal["auto", "reduced", "always"]
+    show_conveyor: bool
+    show_chunk_jump_buttons: bool
+    smart_follow: bool
+    conveyor_window_size: Literal["auto", "3", "4", "5"]
 
 
-class UserPreferencesUpdateRequest(BaseModel):
+class UserSettingsUpdateRequest(BaseModel):
     """Partial update: only the provided fields change."""
 
     model_id: str | None = None
     voice_id: str | None = None
     skip_back_seconds: int | None = Field(default=None, ge=1, le=120)
     skip_forward_seconds: int | None = Field(default=None, ge=1, le=120)
+    playback_rate: float | None = Field(default=None, ge=0.1, le=4)
+    continuous_play: bool | None = None
+    motion_mode: Literal["auto", "reduced", "always"] | None = None
+    show_conveyor: bool | None = None
+    show_chunk_jump_buttons: bool | None = None
+    smart_follow: bool | None = None
+    conveyor_window_size: Literal["auto", "3", "4", "5"] | None = None
 
 
 class ChunkReprocessRequest(BaseModel):

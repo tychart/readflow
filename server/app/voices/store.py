@@ -1,57 +1,79 @@
+"""Durable reference-voice storage.
+
+Every voice — user-created or seeded from the bundled examples — is a folder
+under its owner's data directory:
+
+    <root>/users/<user-id>/voices/<voice-id>/ref.wav
+    <root>/users/<user-id>/voices/<voice-id>/ref.txt
+    <root>/users/<user-id>/voices/<voice-id>/meta.json
+
+The database is authoritative for everything the API exposes; the folder is a
+self-contained mirror so a voice can be inspected, copied or re-imported
+without a database client. `ref.wav` is the audio the model is conditioned on,
+`ref.txt` is its exact transcript (that pairing is the whole contract), and
+`meta.json` carries the descriptive metadata and model assignment.
+
+Paths stay derived (`(user_id, voice_id)`), never stored: that is what lets the
+data root move without the database disagreeing about where a voice lives.
+"""
+
 from __future__ import annotations
 
-import os
-import re
+import json
 import shutil
-import tempfile
 from pathlib import Path
+from typing import Any
 
 from app.core.config import Settings
-from app.media.store import MediaDirNotConfiguredError
+from app.media.data_root import DataRoot, require_segment
+from app.media.durable import write_bytes_durable, write_text_durable
 
 
 class VoiceStore:
-    """Durable reference-audio storage with derived, account-scoped paths."""
+    """Owns one account's voice folders and every byte written into them."""
 
-    def __init__(self, settings: Settings) -> None:
-        if not settings.media_dir or not settings.media_dir.strip():
-            raise MediaDirNotConfiguredError(
-                "READFLOW_MEDIA_DIR is required for custom voice references"
-            )
-        self._root = Path(settings.media_dir).expanduser().resolve() / "voices"
-        self._root.mkdir(parents=True, exist_ok=True)
+    def __init__(self, settings: Settings, *, data_root: DataRoot | None = None) -> None:
+        self._data = data_root or DataRoot(settings)
+
+    def voice_dir(self, user_id: str, voice_id: str) -> Path:
+        return self._data.voice_dir(user_id) / require_segment(voice_id, label="voice id")
 
     def reference_path(self, user_id: str, voice_id: str) -> Path:
-        if not all(re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in (user_id, voice_id)):
-            raise ValueError("Invalid voice path identity")
-        return self._root / user_id / voice_id / "ref.wav"
+        return self.voice_dir(user_id, voice_id) / "ref.wav"
 
-    def write(self, user_id: str, voice_id: str, data: bytes) -> Path:
-        destination = self.reference_path(user_id, voice_id)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary_name = tempfile.mkstemp(
-            dir=destination.parent, prefix=".ref-", suffix=".tmp"
+    def transcript_path(self, user_id: str, voice_id: str) -> Path:
+        return self.voice_dir(user_id, voice_id) / "ref.txt"
+
+    def meta_path(self, user_id: str, voice_id: str) -> Path:
+        return self.voice_dir(user_id, voice_id) / "meta.json"
+
+    def write(
+        self,
+        user_id: str,
+        voice_id: str,
+        *,
+        wav_bytes: bytes,
+        transcript: str,
+        meta: dict[str, Any],
+    ) -> None:
+        """Write the whole voice folder durably.
+
+        Each file is written atomically, so a crash cannot leave a half-written
+        WAV or transcript. The order is audio/transcript first, metadata last:
+        `meta.json` is what a reader treats as "this folder is a voice", so it
+        should be the last thing that appears.
+        """
+        directory = self.voice_dir(user_id, voice_id)
+        write_bytes_durable(directory / "ref.wav", wav_bytes)
+        write_text_durable(directory / "ref.txt", transcript.strip() + "\n")
+        write_text_durable(
+            directory / "meta.json",
+            json.dumps(meta, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
         )
-        temporary = Path(temporary_name)
-        try:
-            with os.fdopen(descriptor, "wb") as output:
-                output.write(data)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, destination)
-            directory_fd = os.open(destination.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-        return destination
 
     def remove(self, user_id: str, voice_id: str) -> None:
-        directory = self.reference_path(user_id, voice_id).parent
-        shutil.rmtree(directory, ignore_errors=True)
+        shutil.rmtree(self.voice_dir(user_id, voice_id), ignore_errors=True)
 
     def exists(self, user_id: str, voice_id: str) -> bool:
-        return self.reference_path(user_id, voice_id).is_file()
+        directory = self.voice_dir(user_id, voice_id)
+        return (directory / "ref.wav").is_file() and (directory / "ref.txt").is_file()

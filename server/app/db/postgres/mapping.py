@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from app.core.time import from_datetime, to_datetime
-from app.db.models import CustomVoice, Session, User
+from app.db.models import Session, User, Voice
 from app.jobs.models import (
     ChunkRecord,
     ChunkStatus,
@@ -129,6 +129,16 @@ def user_row(user: User) -> dict[str, Any]:
         "preferred_voice_id": user.preferred_voice_id,
         "skip_back_seconds": user.skip_back_seconds,
         "skip_forward_seconds": user.skip_forward_seconds,
+        "playback_rate": user.playback_rate,
+        "continuous_play": user.continuous_play,
+        "motion_mode": user.motion_mode,
+        "show_conveyor": user.show_conveyor,
+        "show_chunk_jump_buttons": user.show_chunk_jump_buttons,
+        "smart_follow": user.smart_follow,
+        "conveyor_window_size": user.conveyor_window_size,
+        "voices_seeded_at": (
+            to_datetime(user.voices_seeded_at) if user.voices_seeded_at is not None else None
+        ),
     }
 
 
@@ -145,6 +155,16 @@ def user_from_row(row: Mapping[str, Any]) -> User:
         preferred_voice_id=row["preferred_voice_id"],
         skip_back_seconds=row["skip_back_seconds"],
         skip_forward_seconds=row["skip_forward_seconds"],
+        playback_rate=row["playback_rate"],
+        continuous_play=row["continuous_play"],
+        motion_mode=row["motion_mode"],
+        show_conveyor=row["show_conveyor"],
+        show_chunk_jump_buttons=row["show_chunk_jump_buttons"],
+        smart_follow=row["smart_follow"],
+        conveyor_window_size=row["conveyor_window_size"],
+        voices_seeded_at=(
+            from_datetime(row["voices_seeded_at"]) if row["voices_seeded_at"] is not None else None
+        ),
     )
 
 
@@ -170,7 +190,7 @@ def session_from_row(row: Mapping[str, Any]) -> Session:
     )
 
 
-def custom_voice_row(voice: CustomVoice) -> dict[str, Any]:
+def voice_row(voice: Voice) -> dict[str, Any]:
     return {
         "id": voice.id,
         "user_id": voice.user_id,
@@ -179,13 +199,15 @@ def custom_voice_row(voice: CustomVoice) -> dict[str, Any]:
         "reference_text": voice.reference_text,
         "reference_audio_bytes": voice.reference_audio_bytes,
         "reference_audio_seconds": voice.reference_audio_seconds,
+        "model_ids": list(voice.model_ids),
+        "seed_key": voice.seed_key,
         "created_at": to_datetime(voice.created_at),
         "updated_at": to_datetime(voice.updated_at),
     }
 
 
-def custom_voice_from_row(row: Mapping[str, Any]) -> CustomVoice:
-    return CustomVoice(
+def voice_from_row(row: Mapping[str, Any]) -> Voice:
+    return Voice(
         id=row["id"],
         user_id=row["user_id"],
         display_name=row["display_name"],
@@ -193,6 +215,8 @@ def custom_voice_from_row(row: Mapping[str, Any]) -> CustomVoice:
         reference_text=row["reference_text"],
         reference_audio_bytes=row["reference_audio_bytes"],
         reference_audio_seconds=row["reference_audio_seconds"],
+        model_ids=tuple(row["model_ids"] or ()),
+        seed_key=row["seed_key"],
         created_at=from_datetime(row["created_at"]),
         updated_at=from_datetime(row["updated_at"]),
     )

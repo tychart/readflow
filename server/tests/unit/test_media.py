@@ -9,6 +9,7 @@ import pytest
 from app.core.config import Settings
 from app.jobs.models import ChunkRecord, ChunkStatus
 from app.media.download_formats import DEFAULT_DOWNLOAD_FORMAT, DOWNLOAD_FORMATS
+from app.media.durable import write_bytes_durable
 from app.media.store import (
     MEDIA_DIR_HELP,
     MediaDirNotConfiguredError,
@@ -64,7 +65,7 @@ def test_an_unwritable_media_root_fails_at_startup(
             MediaStore(Settings(media_dir=str(root)))
     finally:
         root.chmod(0o700)
-    assert str(root / "jobs") in str(excinfo.value)
+    assert str(root / "users") in str(excinfo.value)
     assert "10001" in str(excinfo.value)
 
 
@@ -80,18 +81,18 @@ def test_a_write_is_renamed_into_place_so_a_half_file_never_exists(
     file) and no debris.
     """
     store = MediaStore(settings)
-    target = store.wav_path("job-1", 0)
-    store._write_durable(target, b"first take")
+    target = store.wav_path("local", "job-1", 0)
+    write_bytes_durable(target, b"first take")
 
     def refuse(source, destination):
         raise OSError("disk went away")
 
-    monkeypatch.setattr("app.media.store.os.replace", refuse)
+    monkeypatch.setattr("app.media.durable.os.replace", refuse)
     with pytest.raises(OSError):
-        store._write_durable(target, b"second take")
+        write_bytes_durable(target, b"second take")
 
     assert target.read_bytes() == b"first take"
-    assert [path.name for path in store.job_dir("job-1").iterdir()] == [target.name]
+    assert [path.name for path in store.job_dir("local", "job-1").iterdir()] == [target.name]
 
 
 def test_a_written_take_needs_its_segment_and_the_job_init(settings: Settings) -> None:
@@ -112,55 +113,55 @@ def test_a_written_take_needs_its_segment_and_the_job_init(settings: Settings) -
         char_end=5,
         status=ChunkStatus.WRITTEN,
     )
-    assert store.chunk_files_exist("job-1", chunk) is False
+    assert store.chunk_files_exist("local", "job-1", chunk) is False
 
-    store.package_wav_chunk("job-1", 0, _build_wav_bytes())
-    assert store.chunk_files_exist("job-1", chunk) is True
+    store.package_wav_chunk("local", "job-1", 0, _build_wav_bytes())
+    assert store.chunk_files_exist("local", "job-1", chunk) is True
 
     # A zero-length file is not audio either.
-    store.segment_path("job-1", 0).write_bytes(b"")
-    assert store.chunk_files_exist("job-1", chunk) is False
-    store.segment_path("job-1", 0).write_bytes(b"complete enough")
-    assert store.chunk_files_exist("job-1", chunk) is True
+    store.segment_path("local", "job-1", 0).write_bytes(b"")
+    assert store.chunk_files_exist("local", "job-1", chunk) is False
+    store.segment_path("local", "job-1", 0).write_bytes(b"complete enough")
+    assert store.chunk_files_exist("local", "job-1", chunk) is True
 
-    store.init_segment_path("job-1").unlink()
-    assert store.chunk_files_exist("job-1", chunk) is False
+    store.init_segment_path("local", "job-1").unlink()
+    assert store.chunk_files_exist("local", "job-1", chunk) is False
 
 
 def test_package_wav_chunk_writes_peaks_file(settings: Settings) -> None:
     store = MediaStore(settings)
     try:
-        duration_seconds = store.package_wav_chunk("job-1", 0, _build_wav_bytes())
-        peaks_path = store.peaks_path("job-1", 0)
+        duration_seconds = store.package_wav_chunk("local", "job-1", 0, _build_wav_bytes())
+        peaks_path = store.peaks_path("local", "job-1", 0)
         assert duration_seconds > 0
-        assert store.segment_path("job-1", 0).stat().st_size > 0
-        assert store.wav_path("job-1", 0).read_bytes() == _build_wav_bytes()
+        assert store.segment_path("local", "job-1", 0).stat().st_size > 0
+        assert store.wav_path("local", "job-1", 0).read_bytes() == _build_wav_bytes()
         assert peaks_path.exists()
         payload = json.loads(peaks_path.read_text())
         assert payload["bins"] == len(payload["peaks"]) > 0
         assert all(0.0 <= peak <= 1.0 for peak in payload["peaks"])
         assert max(payload["peaks"]) == 0.95
     finally:
-        store.remove_job("job-1")
+        store.remove_job("local", "job-1")
 
 
 def test_peaks_path_mirrors_segment_versioning(settings: Settings) -> None:
     store = MediaStore(settings)
     try:
-        base = store.peaks_path("job-1", 2)
-        versioned = store.peaks_path("job-1", 2, version=1)
+        base = store.peaks_path("local", "job-1", 2)
+        versioned = store.peaks_path("local", "job-1", 2, version=1)
         assert base.name == "00002.peaks.json"
         assert versioned.name == "00002_v1.peaks.json"
     finally:
-        store.remove_job("job-1")
+        store.remove_job("local", "job-1")
 
 
 def test_remove_job_cleans_peaks_file(settings: Settings) -> None:
     store = MediaStore(settings)
-    store.package_wav_chunk("job-1", 0, _build_wav_bytes())
-    assert store.peaks_path("job-1", 0).exists()
-    store.remove_job("job-1")
-    assert not store.peaks_path("job-1", 0).exists()
+    store.package_wav_chunk("local", "job-1", 0, _build_wav_bytes())
+    assert store.peaks_path("local", "job-1", 0).exists()
+    store.remove_job("local", "job-1")
+    assert not store.peaks_path("local", "job-1", 0).exists()
 
 
 def test_a_wedged_ffmpeg_times_out_instead_of_freezing_the_scheduler(
@@ -185,12 +186,12 @@ def test_a_wedged_ffmpeg_times_out_instead_of_freezing_the_scheduler(
     store = MediaStore(settings)
     try:
         with pytest.raises(subprocess.TimeoutExpired):
-            store.package_wav_chunk("job-timeout", 0, _build_wav_bytes())
+            store.package_wav_chunk("local", "job-timeout", 0, _build_wav_bytes())
         assert calls[0]["timeout"] == CHUNK_ENCODE_TIMEOUT_SECONDS
         # The truncated encode must not be left behind as if it were real.
-        assert not list(store.job_dir("job-timeout").glob("*.mp4"))
+        assert not list(store.job_dir("local", "job-timeout").glob("*.mp4"))
     finally:
-        store.remove_job("job-timeout")
+        store.remove_job("local", "job-timeout")
 
 
 def test_each_take_gets_its_own_files(settings: Settings) -> None:
@@ -202,20 +203,20 @@ def test_each_take_gets_its_own_files(settings: Settings) -> None:
     """
     store = MediaStore(settings)
     try:
-        store.package_wav_chunk("job-1", 0, _build_wav_bytes())
-        first_wav = store.wav_path("job-1", 0).read_bytes()
+        store.package_wav_chunk("local", "job-1", 0, _build_wav_bytes())
+        first_wav = store.wav_path("local", "job-1", 0).read_bytes()
 
-        store.package_wav_chunk("job-1", 0, _build_wav_bytes(4800), version=1)
+        store.package_wav_chunk("local", "job-1", 0, _build_wav_bytes(4800), version=1)
 
-        assert store.wav_path("job-1", 0, version=1).name == "00000_v1.wav"
-        assert store.segment_path("job-1", 0, version=1).name == "00000_v1.m4s"
-        assert store.peaks_path("job-1", 0, version=1).name == "00000_v1.peaks.json"
+        assert store.wav_path("local", "job-1", 0, version=1).name == "00000_v1.wav"
+        assert store.segment_path("local", "job-1", 0, version=1).name == "00000_v1.m4s"
+        assert store.peaks_path("local", "job-1", 0, version=1).name == "00000_v1.peaks.json"
         # The superseded take is untouched and still served under version 0.
-        assert store.wav_path("job-1", 0).read_bytes() == first_wav
-        assert store.peaks_path("job-1", 0).exists()
-        assert store.peaks_path("job-1", 0, version=1).exists()
+        assert store.wav_path("local", "job-1", 0).read_bytes() == first_wav
+        assert store.peaks_path("local", "job-1", 0).exists()
+        assert store.peaks_path("local", "job-1", 0, version=1).exists()
     finally:
-        store.remove_job("job-1")
+        store.remove_job("local", "job-1")
 
 
 def test_download_formats_declare_one_consistent_encoding_each() -> None:
@@ -238,7 +239,7 @@ def test_flac_downloads_use_maximum_compression() -> None:
     assert args[args.index("-compression_level") + 1] == "12"
 
 
-def test_the_census_counts_jobs_and_segments(tmp_path: Path) -> None:
+def test_the_census_counts_users_jobs_and_segments(tmp_path: Path) -> None:
     """The startup line that makes a wrong media root obvious.
 
     A process pointed at an empty volume must report zero jobs and zero
@@ -246,15 +247,15 @@ def test_the_census_counts_jobs_and_segments(tmp_path: Path) -> None:
     of believed.
     """
     store = MediaStore(Settings(media_dir=str(tmp_path / "media")))
-    assert store.census() == (0, 0)
+    assert store.census() == (0, 0, 0)
 
     for job_id, indexes in {"job-a": (0, 1, 2), "job-b": (0,)}.items():
-        store.init_segment_path(job_id).parent.mkdir(parents=True, exist_ok=True)
-        store.init_segment_path(job_id).write_bytes(b"init")
+        store.init_segment_path("local", job_id).parent.mkdir(parents=True, exist_ok=True)
+        store.init_segment_path("local", job_id).write_bytes(b"init")
         for index in indexes:
-            store.segment_path(job_id, index, 0).write_bytes(b"segment")
+            store.segment_path("local", job_id, index, 0).write_bytes(b"segment")
     # A WAV and its peaks are not media segments; only what the player appends
     # counts.
-    store.wav_path("job-a", 0, 0).write_bytes(b"wav")
+    store.wav_path("local", "job-a", 0, 0).write_bytes(b"wav")
 
-    assert store.census() == (2, 4)
+    assert store.census() == (1, 2, 4)

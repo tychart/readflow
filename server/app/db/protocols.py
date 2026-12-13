@@ -53,7 +53,7 @@ from collections.abc import Iterable
 from types import TracebackType
 from typing import Protocol, runtime_checkable
 
-from app.db.models import CustomVoice, Session, User
+from app.db.models import Session, User, Voice
 from app.jobs.models import ChunkRecord, Job, JobSummary
 from app.library.models import Folder, JobProgress, TrashEntry
 
@@ -73,16 +73,25 @@ class UserRepository(Protocol):
 
 
 @runtime_checkable
-class CustomVoiceRepository(Protocol):
-    async def add(self, voice: CustomVoice) -> None: ...
+class VoiceRepository(Protocol):
+    async def add(self, voice: Voice) -> None: ...
 
-    async def save(self, voice: CustomVoice) -> None: ...
+    async def save(self, voice: Voice) -> None: ...
 
-    async def get(self, user_id: str, voice_id: str) -> CustomVoice | None: ...
+    async def get(self, user_id: str, voice_id: str) -> Voice | None: ...
 
-    async def get_any(self, voice_id: str) -> CustomVoice | None: ...
+    async def get_any(self, voice_id: str) -> Voice | None: ...
 
-    async def list(self, user_id: str) -> list[CustomVoice]: ...
+    async def get_by_seed_key(self, user_id: str, seed_key: str) -> Voice | None:
+        """The account's copy of a bundled example, if it still exists.
+
+        Seed keys are stable aliases (`suzy`, `howard`): the seeded row has a
+        fresh id, but the template it came from is what a default setting or a
+        test names.
+        """
+        ...
+
+    async def list(self, user_id: str) -> list[Voice]: ...
 
     async def delete(self, user_id: str, voice_id: str) -> None: ...
 
@@ -231,7 +240,7 @@ class UnitOfWork(Protocol):
 
     users: UserRepository
     sessions: SessionRepository
-    voices: CustomVoiceRepository
+    voices: VoiceRepository
     folders: FolderRepository
     jobs: JobRepository
     sources: JobSourceRepository
@@ -274,7 +283,6 @@ class Database(Protocol):
 
 
 __all__ = [
-    "CustomVoiceRepository",
     "Database",
     "FolderRepository",
     "JobRepository",
@@ -284,4 +292,5 @@ __all__ = [
     "TrashRepository",
     "UnitOfWork",
     "UserRepository",
+    "VoiceRepository",
 ]

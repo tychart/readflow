@@ -1,36 +1,61 @@
 import { useMemo } from "react";
+
 import type { LibrarySnapshot } from "../../types/api";
+import type { SettingsPage } from "./AppShell";
 import { buildFolderTree, type FolderNode } from "./library-model";
 
 interface LibraryTreeProps {
-  snapshot: LibrarySnapshot;
+  /** Null on routes that do not need folders (the settings pages). */
+  snapshot: LibrarySnapshot | null;
   currentFolderId: string | null;
   /**
-   * Which top-level entry the route is showing. The trash page renders this
-   * same tree, so Trash is the highlighted entry there (and Library is not).
+   * Which top-level entry the route is showing. Trash and Settings render the
+   * same tree, so exactly one entry is highlighted.
    */
-  currentPage?: "library" | "trash";
+  currentPage?: "library" | "trash" | "settings";
+  /** The highlighted page while `currentPage` is "settings". */
+  settingsPage?: SettingsPage;
   expanded: ReadonlySet<string>;
   onToggleExpanded: (folderId: string) => void;
   onSelectFolder: (folderId: string | null) => void;
   onOpenTrash: () => void;
+  onOpenSettings: (page: SettingsPage) => void;
 }
 
+const SETTINGS_ENTRIES: ReadonlyArray<{ page: SettingsPage; label: string }> = [
+  { page: "playback", label: "Playback" },
+  { page: "voices", label: "Voices" },
+];
+
+const ENTRY_BASE =
+  "w-full rounded-lg px-2 py-1.5 text-left text-sm transition-colors";
+
 /**
- * Nested folder navigation. Folders are the only grouping concept, so the tree
- * is the whole map of the library; jobs live in the pane.
+ * Top-level navigation plus the current section's list.
+ *
+ * Library, Settings and Trash are always present. Below them sits the current
+ * section: the folder tree on the library/trash routes, and the settings pages
+ * on the settings routes. That keeps folders — the library's only grouping
+ * concept — where they are useful instead of showing them beside a form.
  */
 export function LibraryTree({
   snapshot,
   currentFolderId,
   currentPage = "library",
+  settingsPage,
   expanded,
   onToggleExpanded,
   onSelectFolder,
   onOpenTrash,
+  onOpenSettings,
 }: LibraryTreeProps) {
-  const { roots } = useMemo(() => buildFolderTree(snapshot), [snapshot]);
+  const { roots } = useMemo(
+    () =>
+      buildFolderTree(snapshot ?? { folders: [], jobs: [], trash_count: 0 }),
+    [snapshot],
+  );
   const librarySelected = currentPage === "library" && currentFolderId === null;
+  const settingsSelected = currentPage === "settings";
   const trashSelected = currentPage === "trash";
 
   const renderNode = (node: FolderNode, depth: number) => {
@@ -90,12 +115,12 @@ export function LibraryTree({
   };
 
   return (
-    <nav aria-label="Folders" className="flex h-full flex-col">
+    <nav aria-label="Navigation" className="flex h-full flex-col">
       <ul className="space-y-0.5">
         <li>
           <button
             aria-current={librarySelected ? "page" : undefined}
-            className={`w-full rounded-lg px-2 py-1.5 text-left text-sm font-semibold transition ${
+            className={`${ENTRY_BASE} font-semibold ${
               librarySelected
                 ? "bg-[var(--amber-soft)] text-[var(--amber)]"
                 : "text-[var(--ink-primary)] hover:bg-[var(--hover-bg)]"
@@ -107,13 +132,52 @@ export function LibraryTree({
           </button>
         </li>
         <li>
+          <button
+            aria-current={settingsSelected ? "page" : undefined}
+            className={`${ENTRY_BASE} ${
+              settingsSelected
+                ? "bg-[var(--amber-soft)] text-[var(--amber)]"
+                : "text-[var(--ink-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
+            }`}
+            onClick={() => onOpenSettings(settingsPage ?? "playback")}
+            type="button"
+          >
+            Settings
+          </button>
+          {/* The section list: only while Settings is the current route, so the
+              sidebar always describes where you are rather than every place
+              you could go. */}
+          {settingsSelected ? (
+            <ul aria-label="Settings pages" className="mt-0.5 space-y-0.5">
+              {SETTINGS_ENTRIES.map((entry) => (
+                <li key={entry.page}>
+                  <button
+                    aria-current={
+                      settingsPage === entry.page ? "page" : undefined
+                    }
+                    className={`${ENTRY_BASE} pl-6 ${
+                      settingsPage === entry.page
+                        ? "bg-[var(--amber-soft)] text-[var(--amber)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
+                    }`}
+                    onClick={() => onOpenSettings(entry.page)}
+                    type="button"
+                  >
+                    {entry.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </li>
+        <li>
           {/* Trash is a top-level destination, so it sits with Library rather
               than at the bottom of the tree. `mt-auto` put it at the bottom of
               the *page-length* sidebar, which pushed it out of view as soon as a
               folder had a few rows. */}
           <button
             aria-current={trashSelected ? "page" : undefined}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition ${
+            className={`${ENTRY_BASE} flex items-center justify-between gap-2 ${
               trashSelected
                 ? "bg-[var(--amber-soft)] text-[var(--amber)]"
                 : "text-[var(--ink-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--ink-primary)]"
@@ -122,23 +186,28 @@ export function LibraryTree({
             type="button"
           >
             <span>Trash</span>
-            {snapshot.trash_count > 0 ? (
+            {snapshot && snapshot.trash_count > 0 ? (
               <span className="rounded-full bg-[var(--hover-bg)] px-1.5 text-[10px] tabular-nums">
                 {snapshot.trash_count}
               </span>
             ) : null}
           </button>
         </li>
-        <li
-          aria-hidden="true"
-          className="my-1.5 border-t border-[var(--line)]"
-        />
-        {roots.map((node) => renderNode(node, 0))}
-        {roots.length === 0 ? (
-          <li className="px-2 py-2 text-xs text-[var(--ink-secondary)]">
-            No folders yet.
-          </li>
-        ) : null}
+
+        {currentPage === "settings" ? null : (
+          <>
+            <li
+              aria-hidden="true"
+              className="my-1.5 border-t border-[var(--line)]"
+            />
+            {roots.map((node) => renderNode(node, 0))}
+            {roots.length === 0 ? (
+              <li className="px-2 py-2 text-xs text-[var(--ink-secondary)]">
+                No folders yet.
+              </li>
+            ) : null}
+          </>
+        )}
       </ul>
     </nav>
   );

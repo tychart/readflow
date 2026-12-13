@@ -41,7 +41,7 @@ import {
   buildCumulativeStartTimes,
   totalSlotDuration,
 } from "../lib/waveform-timeline";
-import type { ConveyorWindowSize } from "../state/reader-settings";
+import type { ConveyorWindowSize } from "../state/user-settings";
 import type { TimelineSlotData } from "../types/timeline";
 
 /* ── Types ────────────────────────────────────────────────── */

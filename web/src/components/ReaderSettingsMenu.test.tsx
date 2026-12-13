@@ -8,9 +8,9 @@ import {
   resetPlaybackBuffer,
 } from "../state/playback-buffer";
 import {
-  DEFAULT_READER_SETTINGS,
+  DEFAULT_USER_SETTINGS,
   type ReaderSettings,
-} from "../state/reader-settings";
+} from "../state/user-settings";
 import { ReaderSettingsMenu } from "./ReaderSettingsMenu";
 
 /* jsdom has no PointerEvent; the backdrop dismisses on a pointer press. */
@@ -53,7 +53,7 @@ function buildProps({
     onPlaybackRateChange: vi.fn(),
     showConveyorControls: false,
     ...overrides,
-    settings: { ...DEFAULT_READER_SETTINGS, ...settings },
+    settings: { ...DEFAULT_USER_SETTINGS, ...settings },
   };
 }
 
@@ -411,8 +411,8 @@ test("offers continuous play and links into the library", () => {
     "href",
     "/",
   );
-  expect(screen.getByRole("link", { name: "Trash" })).toHaveAttribute(
+  expect(screen.getByRole("link", { name: "Manage voices" })).toHaveAttribute(
     "href",
-    "/trash",
+    "/settings/voices",
   );
 });

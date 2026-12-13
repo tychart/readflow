@@ -57,7 +57,9 @@ These came directly from the user and should be preserved unless the user change
 - No multi-worker GPU contention
 - Jobs persist across restart; chunks that were mid-render are requeued at
   startup instead of being lost
-- Private account-owned custom voices require a WAV reference plus exact transcript
+- Every voice is account-owned (including the seeded Suzy/Howard examples) and is a
+  reference recording plus its exact transcript; a voice is assigned to the models it
+  may be used with, and the server enforces that assignment
 - No automatic transcription in v1
 - Four selectable Qwen3-TTS Base packages (0.6B/1.7B × Q8_0/BF16)
 - Deliberately **not** built: 2FA, email reset, OAuth/OIDC, JWT, an ORM, an
@@ -66,7 +68,7 @@ These came directly from the user and should be preserved unless the user change
 - Frontend stays thin and reactive
 - audio.cpp dispatch is deliberately one chunk/request at a time; no fake batching
 - Browser-native media buffering via `MediaSource`/`SourceBuffer`
-- Built-in voices are universal; custom voices are account-scoped
+- Voices are account-scoped; the bundled examples are copied into each account once
 - audio.cpp owns model loading and five-minute idle VRAM release
 - ReadFlow never manages CUDA, local allocator admission, or inference-container restarts
 
@@ -347,7 +349,9 @@ Key files:
 - `server/app/db/schema.py` (SQLAlchemy Core metadata; Alembic's source of truth)
 - `server/app/auth/` (passwords, sessions, throttle, cookies, AuthService)
 - `server/app/library/` (folders, ordering, progress, trash, playback order)
-- `server/app/users/preferences.py` (remembered create-job model/voice)
+- `server/app/users/settings.py` (account settings: create-job memory, transport, reader)
+- `server/app/media/data_root.py` (the required `users/<id>/{audio,voices}` root)
+- `server/app/media/durable.py` (atomic fsynced writes)
 - `server/app/api/library.py` (library/trash/progress endpoints)
 - `server/app/scheduler/service.py`
 - `server/app/scheduler/recovery.py` (pure stall-recovery policy)
@@ -356,7 +360,11 @@ Key files:
 - `server/app/synthesis/worker.py`
 - `server/app/media/store.py`
 - `server/app/media/mp4.py` (WAV → fragmented MP4 packaging)
-- `server/app/voices/registry.py`
+- `server/app/voices/templates.py` (bundled example voices)
+- `server/app/voices/store.py` (per-account voice folders)
+- `server/app/voices/service.py` (voice commands)
+- `server/app/voices/catalog.py` (voice resolution + model compatibility)
+- `server/app/voices/seeding.py` (one-time example-voice seeding)
 
 Core services:
 
@@ -365,7 +373,9 @@ Core services:
 - `SchedulerService`
 - `ModelManager`
 - `SynthesisWorker`
-- `VoiceRegistry`
+- `VoiceCatalog`
+- `VoiceService`
+- `VoiceSeeder`
 - `MediaStore`
 - `TelemetryService`
 - `WebSocketHub`
@@ -436,7 +446,10 @@ Rules that are load-bearing:
   `ADAPTER_FACTORIES` and it must pass unchanged.
 - **Migrations are checked, not assumed.** `alembic upgrade head` is idempotent
   and `alembic check` reports no drift against `schema.py`;
-  `tests/contract/test_migrations.py` runs both against a real database.
+  `tests/contract/test_migrations.py` runs both against a real database. The history is
+  deliberately **squashed to one `0001_initial` revision** while the product is
+  pre-1.0: a schema change regenerates it, and an older database must be recreated
+  rather than upgraded. Do not add a second base revision.
 - **The Postgres contract cases bring their own schema** (`tests/contract/conftest.py`,
   a session-scoped `alembic upgrade head`). They truncate tables between tests but never
   created them, so the suite depended on `test_migrations.py` running first — it is
@@ -527,7 +540,7 @@ One clock, one wire format:
 One generator, one format, and the same shape in every table:
 
 - **every persisted id is a UUIDv7 string** (`new_id()` → `str(uuid.uuid7())`): users,
-  sessions, folders, jobs, trash entries and custom voices. Ids are `Text` columns and
+  sessions, folders, jobs, trash entries and voices. Ids are `Text` columns and
   JSON strings, so v7 costs nothing at the boundary — what it buys is that the leading
   48 bits are the creation instant in Unix milliseconds, so ids **sort by creation
   time** and inserts append to the primary-key index instead of scattering across it.
@@ -545,7 +558,9 @@ One generator, one format, and the same shape in every table:
   log in as). Service constructors still default `user_id=DEFAULT_USER_ID` because the
   system scope and the memory tests build them without an account — a *row* must never
   rely on that.
-- Custom voices keep their kind prefix: `custom_<uuid7>`.
+- Voices use a plain `uuid7` id. Seeded examples are recognised by `seed_key`
+  (`suzy`/`howard`), not by an id prefix; `seed_key` is an internal seeding detail and is
+  never returned by the API.
 
 No migration is needed to change the format — the columns are `Text` either way, and
 nothing in the backend or the frontend parses an id (the frontend only ever echoes one
@@ -565,7 +580,7 @@ rebuilt database simply starts consistent.
   unsetting `DATABASE_URL`). `stop --with-db` removes the container.
 - `compose.yml` / `compose.cpu.yml` run `pg` + `api` + `web`; Postgres has no
   published port, its volume is at `/var/lib/postgresql` (Postgres 18 layout),
-  and rendered audio lives on a `media` volume mounted at `/rendered-audio`
+  and per-account data lives on a `data` volume mounted at `/data`
   (a dedicated mount point, never a subdirectory of the app) via
   `READFLOW_MEDIA_DIR`. The api
   entrypoint runs `alembic upgrade head` before serving.
@@ -615,10 +630,10 @@ rebuilt database simply starts consistent.
 - **`READFLOW_MEDIA_DIR` is mandatory**, so anything that boots the image must
   set it — including `scripts/compose-smoke.sh`, which silently stopped
   starting when the temp-dir fallback was removed. Both compose files and the
-  quadlet unit mount the `media` volume at `/rendered-audio`; the image creates
+  quadlet unit mount the `data` volume at `/data`; the image creates
   and chowns that directory (UID 10001) so a fresh volume inherits an ownership
-  the api can actually write. Renaming the mount point is safe — media paths are
-  derived from `(job, index, version)` under the root, so the same volume
+  the api can actually write. Renaming the mount point is safe — paths are derived
+  from `(user_id, job_id, index, version)` under the root, so the same volume
   mounted elsewhere is still the same library.
 - **`/api/voices` requires a session**, so the smoke check asserts the voice
   files inside the image instead of calling the route (which only tested the
@@ -817,18 +832,19 @@ pure logic and thin components:
   events (coalesced by a timer), owns organize mode/selection/filter/dialog
   state, and turns row actions into API calls. The selected folder is the URL,
   so the tree is bookmarkable and Back works.
-- `LibraryTree.tsx` — nested folder navigation with expand/collapse, counts and
-  the Trash entry. On phones it renders inside a drawer. **Trash sits with
-  Library at the top of the tree, above a divider and the folders.** It used to
-  be pinned to the bottom with `mt-auto`, which put it at the bottom of the
-  *page-length* sidebar — inside a folder with a few rows it was far below the
-  fold (and only looked fine when the pane happened to be short). A top-level
-  destination should not depend on how tall the document is.
-- `LibraryShell.tsx` — the frame shared by the library and trash routes: the
-  folder tree aside, the phone drawer and its "Folders" button, the grid and the
-  `expanded` state that keeps the open folder's path open. It takes
-  `currentPage: "library" | "trash"` so the same tree can highlight either
-  top-level entry.
+- `LibraryTree.tsx` — the top-level navigation (Library / Settings / Trash) plus
+  the current section's list. On library and trash routes that list is the nested
+  folder tree; on settings routes it is `Playback` / `Voices` and the folder tree is
+  hidden. On phones it renders inside a drawer. **Trash sits with Library at the top
+  of the tree, above a divider and the folders.** It used to be pinned to the bottom
+  with `mt-auto`, which put it at the bottom of the *page-length* sidebar — inside a
+  folder with a few rows it was far below the fold. A top-level destination should
+  not depend on how tall the document is.
+- `AppShell.tsx` — the frame shared by the library, trash and settings routes: the
+  navigation aside, the phone drawer, the grid and the `expanded` state that keeps
+  the open folder's path open. `snapshot` is optional (settings does not need
+  folders) and `currentPage: "library" | "trash" | "settings"` plus `settingsPage`
+  select the highlighted entry and the contextual list.
 - `LibraryPane.tsx` / `LibraryRow.tsx` — breadcrumb, toolbar, search, ordered
   rows and the bulk bar. Row actions live in a `⋮` menu whose destructive item
   is last; deletion goes to the trash (which is the undo) and **always asks
@@ -938,7 +954,12 @@ Key files:
 - `web/src/features/reader/PlaybackSpeedControl.tsx` (speed presets + slider + numeric input, rendered inside the settings panel)
 - `web/src/components/dialog/` (`Dialog` + `DialogSection`: the one modal primitive), `web/src/lib/modal-stack.ts`
   (modal stacking + reference-counted page scroll lock)
-- `web/src/components/ReaderSettingsMenu.tsx` + `web/src/state/reader-settings.ts`
+- `web/src/components/ReaderSettingsMenu.tsx` + `web/src/features/reader/ReaderSettingsSections.tsx`
+  (the dialog and the settings page share one body)
+- `web/src/state/user-settings.ts` + `web/src/hooks/useUserSettings.ts` (account settings)
+- `web/src/features/settings/` (`SettingsLayout`, `PlaybackSettingsPage`, `VoicesSettingsPage`)
+- `web/src/features/voices/` (`VoiceLibraryPanel`, `VoiceEditorDialog`, `useVoiceRecorder`) +
+  `web/src/lib/audio-wav.ts` (client-side WAV encoding)
 - `web/src/hooks/useChunkWaveforms.ts`, `useElementWidth.ts`, `useMediaQuery.ts`, `usePlaybackShortcuts.ts`, `useReaderSettings.ts`, `useScrollProgress.ts` (writes the bars' scroll progress as a CSS variable)
 - `server/app/media/peaks.py`
 
@@ -1150,7 +1171,7 @@ Rules that are easy to break:
   `audio.currentTime` and a latest-values ref because the mirrored store state is
   one commit behind the browser event.
 - The store must not persist to `localStorage`: position/progress belong to the
-  server (`/jobs/{id}/progress`), settings stay in `reader-settings`.
+  server (`/jobs/{id}/progress`), and the streaming buffer stays device-local.
 - `openJob` must never leave the stream of a *different* job attached; the
   provider passes the new manifest/anchor and the hook's stream key includes the
   job id + epoch + anchor.
@@ -1787,25 +1808,37 @@ shared by the top playbar and the phone dock. The play button's action follows i
 **label** (`showPauseIcon ? onPause : onPlay`), so clicking a buffering play button
 cancels the pending play rather than firing another activate request.
 
-### Reader settings
+### Reader settings and account settings
 
-`web/src/state/reader-settings.ts` is a tiny external store (`useSyncExternalStore`)
-persisted to `localStorage` under `readflow.reader-settings.v1`, consumed through
-`web/src/hooks/useReaderSettings.ts`.
+`web/src/state/user-settings.ts` is the single external store
+(`useSyncExternalStore`) for account settings. It hydrates from `GET /api/settings`
+once per signed-in session (`App.tsx` hydrates, and resets on sign-out) and persists
+patches with `PUT /api/settings`. `hooks/useUserSettings.ts` exposes the full
+snapshot; `useReaderSettings()` returns the reader subset and `useSkipSteps()` derives
+the transport steps.
 
-- These are device-local UI preferences, not job state, so they deliberately do
-NOT live in the workspace `zustand` store or the backend (no database, no
-accounts).
-- `sanitizeReaderSettings` validates **field by field**, so one corrupt or
-outdated value cannot reset everything else, and unreadable storage falls back to
-defaults rather than breaking the reader.
-- It also stores `playbackRate` (the remembered speed), clamped to
-`PLAYBACK_RATE_MIN`/`PLAYBACK_RATE_MAX`. Speed is the one setting the player also
-owns live, so the reader applies the stored value on open and persists every
-change — see “Playback speed”.
+- **Account-level:** remembered create-job model/voice, skip steps, playback speed,
+  continuous play, motion mode, conveyor visibility/window, chunk jump buttons, and
+  smart follow. They live on the user row (`UserSettingsService`,
+  `app/users/settings.py`) and are edited by the reader dialog and **Settings →
+  Playback**, which render the same `ReaderSettingsSections`.
+- **Device-local:** only the streaming buffer window
+  (`web/src/state/playback-buffer.ts`). It depends on the device's memory, so it is
+  deliberately not synced. Do not move it onto the account.
+- The store applies patches optimistically; a failed write leaves the local value and
+  the next successful save wins. `sanitizeUserSettings` validates field by field.
+- `conveyorWindowSize` is `"auto" | 3 | 4 | 5` in the UI and
+  `"auto" | "3" | "4" | "5"` on the wire; `fromApiSettings`/`toApiPatch` convert at
+  the boundary.
+- `playbackRate` is stored as a preference but the player owns the live rate; the
+  reader applies the stored value on open and persists every change — see “Playback
+  speed”.
+- The settings entry in the sidebar sits between Library and Trash. On settings routes
+  its contextual list (`Playback`, `Voices`) replaces the folder tree; on library and
+  trash routes the folder tree is shown.
 - `resolveAnimatedMotion(mode, prefersReducedMotion)` is the single decision point
-combining the user's override with the OS preference; `useReaderMotion()` is its
-hook. Do not re-derive motion in a component.
+  combining the user's override with the OS preference; `useReaderMotion()` is its
+  hook. Do not re-derive motion in a component.
 - The panel is a **proper modal dialog built on the shared `Dialog`**
   (`web/src/components/dialog/`): the same centered card with a blurred backdrop
   at every width, and one shared body of `DialogSection` cards (Playback /
@@ -2114,27 +2147,28 @@ mount.
 Do not re-derive affinity in the frontend and do not rename it to remote
 "residency" in user-facing copy. audio.cpp alone knows what is loaded.
 
-### Remembered create-job defaults (`/api/preferences`)
+### Remembered create-job defaults (`/api/settings`)
 
 The model/voice a user picks in the create-job form is remembered per user and
-becomes the form's default. It is profile data, not job or inference state:
-`User.preferred_model_id` / `.preferred_voice_id` in `app/db/models.py`, read
-and written by `app/users/preferences.py` (`UserPreferencesService`, one
-transaction per call, `uow.users.save`), exposed as `GET`/`PUT /api/preferences`
-and consumed by `hooks/useUserPreferences.ts`.
+becomes the form's default. It is account settings, not job or inference state:
+`User.preferred_model_id` / `.preferred_voice_id` on the user row, read and written
+by `app/users/settings.py` (`UserSettingsService`, one transaction per call,
+`uow.users.save`), exposed by `GET`/`PUT /api/settings` and consumed through
+`state/user-settings.ts` / `useUserSettings()`.
 
-- The form's default order is **remembered choice → scheduler affinity hint →
-  app default**. The remembered choice wins deliberately: a model the user picked
-  for their own jobs must not be silently replaced by current queue activity.
-- The form writes on a **select change** (that is literally "what I picked
-  last"), not on job creation, so a selection survives even if the job is never
-  submitted. The write is best-effort and never blocks submitting; unknown ids
-  are rejected (`400` unknown model, `404` unknown voice) and store nothing.
-- `useUserPreferences` fetches on each form mount instead of caching in the app
-  store: the form lives in a dialog and another tab may have changed it.
-- `null` fields mean "never chosen", which is why the form may fall back to the
-  affinity hint. Do not write that hint on the user's behalf — only an explicit
-  selection is remembered.
+- The form's default order is **remembered choice → the account's effective default
+  (`default_voice_id`, the seeded example) → first compatible voice**. For a model it
+  is **remembered → catalog default**.
+- `GET /api/settings` returns a derived `default_voice_id` (never stored) so the form
+  agrees with what the server picks when a job omits the voice. `VoiceCatalog` accepts
+  a seed-key alias but `POST /api/jobs` stores the resolved UUID.
+- The form writes on a **select change** (literally "what I picked last"), not on job
+  creation, so a selection survives even if the job is never submitted. The write is
+  best-effort and never blocks submitting; unknown ids are rejected (`400` unknown
+  model, `404` unknown voice) and store nothing.
+- `null` fields mean "never chosen", which is why the form falls back to the account
+  default. Do not write a default on the user's behalf — only an explicit selection is
+  remembered.
 
 ### Missing job ids redirect home (and stale jobs are revalidated)
 
@@ -2381,39 +2415,50 @@ bytes off the event loop and obeys the same one-chunk catalog contract.
 
 ## Voice System
 
-Voice discovery is strict and folder-driven.
+A voice is a reference recording plus its exact transcript. **Every voice is
+account-owned**, including the bundled examples; there is no shared built-in
+catalogue at runtime.
 
-Voice folders must exist under:
+```text
+<READFLOW_MEDIA_DIR>/users/<user-id>/voices/<voice-id>/
+  ref.wav      reference audio (client always sends mono PCM WAV)
+  ref.txt      the exact transcript
+  meta.json    description + model assignment (a mirror; the DB is authoritative)
+```
 
-- `server/voices/suzy`
-- `server/voices/howard`
+- `server/voices/{suzy,howard}` are **templates**. `VoiceTemplates` validates them at
+  startup (missing files, empty transcript, invalid WAV, out-of-range duration all fail
+  fast). `VoiceSeeder` copies each template into an account exactly once, tracked by
+  `User.voices_seeded_at`; startup backfills accounts created before the feature. The
+  copy is an ordinary voice: editable, re-recordable, deletable, and **never recreated
+  after deletion** (`ensure_for_user` is a no-op once the marker is set). Tests create a
+  template dir with a tiny generated WAV so the app fixture does not copy 7 MB per test.
+- `VoiceStore` derives paths from `(user_id, voice_id)` and writes every file through
+  `media/durable.py`. `meta.json` is a mirror for portability, never the source of
+  truth for the API.
+- Ids are plain UUIDv7s (`new_id()`); the old `custom_<uuid>` prefix is gone.
+  `seed_key` (`suzy`/`howard`) exists only for seeding and default resolution and is
+  never on the wire. `VoiceCatalog.require_for_user` accepts a seed key as a stable
+  alias, but job rows always store the resolved UUID.
+- Creation and reference replacement validate a 3–60 s PCM WAV, bounded
+  name/description/transcript, and at least one assigned model.
+  `ModelDefinition.supports_voice_cloning` gates which packages may be assigned;
+  `require_compatible` enforces the assignment when a job is created, reprocessed, or
+  its voice changes. `/api/settings` also returns a derived `default_voice_id` (the
+  account's seeded example, usually Suzy) so the create form agrees with the server.
+- Every repository read/write is owner-scoped; only the scheduler's `prompt_for` uses
+  `get_any`, because it needs the owner from the row. A voice cannot be deleted while
+  any of its owner's jobs references it.
+- HTTP surface: `GET /api/voices`, `POST /api/voices` (multipart; repeated
+  `model_ids`), `PATCH /api/voices/{id}` (metadata/transcript/assignment),
+  `PUT /api/voices/{id}/reference` (new audio + optional transcript),
+  `DELETE /api/voices/{id}`, `GET /api/voices/{id}/reference`.
 
-Each voice must contain:
-
-- `ref.wav`
-- `ref.txt`
-- `meta.json`
-
-The registry fails fast if:
-
-- the voice directory is missing
-- a required file is missing
-- `ref.txt` is empty
-- no voices are found
-
-Important historical note:
-
-- legacy `male_default` references were intentionally removed
-- current built-in voices are `suzy` and `howard`
-
-Do not reintroduce `male_default` into the public contract.
-
-Account-owned custom voices live in `custom_voices` and store reference WAVs
-under the configured voice root by `(user_id, voice_id)`. Creation requires a
-3–60 second valid PCM WAV, exact transcript, bounded name/description/body, and
-an authenticated request. Every repository read/write is owner-scoped; only the
-scheduler's prompt resolver may use `get_any`. A custom voice cannot be deleted
-while any of its owner's jobs still references it.
+The frontend records/uploads with `features/voices/useVoiceRecorder.ts` and
+`lib/audio-wav.ts` (decode → mono 24 kHz → 16-bit PCM WAV), so the server's single
+validated format does not leak into the UI. Voice management is one
+`VoiceLibraryPanel`, rendered both at **Settings → Voices** and in the create-job
+dialog.
 
 ## Model Lifecycle Rules
 
@@ -2454,17 +2499,19 @@ for the length of the re-encode (measured p99 1.54 s before, 1.0 ms after). Neve
 `package_wav_chunk` or `build_export_file` back into the async path without offloading
 them.
 
-Rendered media is under `READFLOW_MEDIA_DIR/jobs/<job-id>/chunks/` (see
-"Rendered media is durable" below). There is no retention cleanup daemon yet;
-purging a job from the trash is what removes its directory.
+Rendered media is under
+`READFLOW_MEDIA_DIR/users/<user-id>/audio/<job-id>/chunks/` (see "Rendered media is
+durable" below). There is no retention cleanup daemon yet; purging a job from the
+trash is what removes its directory. Every `MediaStore` path method takes `user_id`
+first, so an operation always states whose audio it is touching.
 
 ### Rendered media is durable
 
 **A finished chunk is finished.** Once a chunk's audio is on disk and marked `WRITTEN`, nothing in the system may render it again except an explicit user action (reprocess, voice change, full re-render). A restart resumes rendering instead of redoing it. That contract has three parts, and each one was added because the previous state silently broke it:
 
-1. **The media root is required, never guessed.** `MediaStore` raises `MediaDirNotConfiguredError` (with `MEDIA_DIR_HELP`) when `READFLOW_MEDIA_DIR` is blank, so the server does not start, and `MediaDirNotWritableError` when the path cannot be created or written (the usual container cause: a root-owned volume while the api runs as UID 10001). It used to fall back to the system temp dir: `/tmp` is a tmpfs on Fedora and inside containers, so a reboot deleted 152 rendered chunks while Postgres still called them `WRITTEN`, and startup reconciliation (correctly) requeued every chunk of every job. `scripts/dev.sh` also checks the variable up front so the failure is one line instead of a traceback in `api.log`.
-2. **Writes are atomic and flushed.** `MediaStore._write_durable` writes to a temp file in the same directory, `flush` + `fsync`, `os.replace`, then fsyncs the directory. A `write_bytes` left a *short* file when the process died mid-write, and `chunk_files_exist` only asked whether the path existed, so truncated audio was accepted and served forever. Now a file that exists is a complete file.
-3. **Paths are derived, never stored.** `chunks.segment_path` / `chunks.wav_path` are gone (migration `f1ae16381a68`). `MediaStore` derives every path from `(job_id, index, version)`, and `MediaStore.chunk_files_exist(job_id, chunk)` is the single answer to "is this take's audio still playable?". It requires **both** the `.m4s` and the job's `init.mp4`: a media segment cannot be appended to a `MediaSource` without the codec init, so a job whose init vanished has no playable audio even with every segment present. Storing absolute paths made changing the media root (a new volume, a bind mount, a different dev root) indistinguishable from deleting every file.
+1. **The data root is required, never guessed.** `DataRoot` raises `MediaDirNotConfiguredError` (with `MEDIA_DIR_HELP`) when `READFLOW_MEDIA_DIR` is blank, so the server does not start, and `MediaDirNotWritableError` when the path cannot be created or written (the usual container cause: a root-owned volume while the api runs as UID 10001). It used to fall back to the system temp dir: `/tmp` is a tmpfs on Fedora and inside containers, so a reboot deleted 152 rendered chunks while Postgres still called them `WRITTEN`, and startup reconciliation (correctly) requeued every chunk of every job. `scripts/dev.sh` also checks the variable up front so the failure is one line instead of a traceback in `api.log`.
+2. **Writes are atomic and flushed.** `media/durable.py::write_bytes_durable` writes to a temp file in the same directory, `flush` + `fsync`, `os.replace`, then fsyncs the directory. A `write_bytes` left a *short* file when the process died mid-write, and `chunk_files_exist` only asked whether the path existed, so truncated audio was accepted and served forever. Now a file that exists is a complete file.
+3. **Paths are derived, never stored.** `chunks.segment_path` / `chunks.wav_path` are gone. `MediaStore` derives every path from `(user_id, job_id, index, version)`, and `MediaStore.chunk_files_exist(user_id, job_id, chunk)` is the single answer to "is this take's audio still playable?". It requires **both** the `.m4s` and the job's `init.mp4`: a media segment cannot be appended to a `MediaSource` without the codec init, so a job whose init vanished has no playable audio even with every segment present. Storing absolute paths made changing the data root (a new volume, a bind mount, a different dev root) indistinguishable from deleting every file.
 
 Startup reconciliation (`app/jobs/recovery.py` + `JobManager.recover_after_restart`) therefore has exactly two jobs: requeue chunks left `RENDERING` (the batch died with the process, and the attempt is not charged), and requeue written takes whose audio is gone (clearing their duration/position). `RecoveryResult` reports `requeued_chunks` / `missing_audio_chunks`, and `app.py` logs both — "it is re-rendering everything again" must be answerable from the log. `server/main.py` configures `logging.basicConfig` because uvicorn configures only its own loggers, so every `app.*` INFO record (that summary included) used to be silently dropped.
 
@@ -2476,7 +2523,8 @@ files sat on disk. Three defences now exist, and each one alone would have
 prevented it:
 
 1. **A census line at startup** (`MediaStore.census()`, logged by `app.py` before
-   anything is reconciled): `Media root <path>: N job(s), M media segment(s)`. A
+   anything is reconciled): `Data root <path>: N user(s), M job(s), K media
+   segment(s)`. A
    process looking at an empty volume prints zeros — the wrong root is readable
    from the log instead of inferred afterwards.
 2. **Recovery refuses a whole-library loss** (`MediaLoss.is_suspicious`: at least
@@ -2495,7 +2543,7 @@ prevented it:
    record of what a file on disk was worth. Re-marking a wrongly requeued take
    `WRITTEN` is then lossless instead of needing a re-render (or ffprobe).
 
-Deliberate non-goals, per the user: no adoption of orphaned audio whose DB write was lost, and no migration tooling for an old media root. Losing one in-flight batch (~8 chunks, under a minute of GPU) is acceptable; extra recovery paths are not. `_write_durable` and the derived-path rule are what make a restart cheap, and both are pinned by `tests/unit/test_media.py` (required root, atomic rename leaving the previous file and no debris, segment+init requirement) and `tests/unit/test_startup_recovery.py` (a restart with intact audio re-renders nothing; moving the media root does not lose audio; a missing init requeues the job; recovery is idempotent).
+Deliberate non-goals, per the user: no adoption of orphaned audio whose DB write was lost, and no migration tooling for an old media root. Losing one in-flight batch (~8 chunks, under a minute of GPU) is acceptable; extra recovery paths are not. `_write_durable` and the derived-path rule are what make a restart cheap, and both are pinned by `tests/unit/test_media.py` (required root, atomic rename leaving the previous file and no debris, segment+init requirement) and `tests/unit/test_startup_recovery.py` (a restart with intact audio re-renders nothing; moving the data root does not lose audio; a missing init requeues the job; recovery is idempotent). `MediaStore.package_wav_chunk`/`build_export_file`/`remove_job` and the recovery callback all take the owner.
 
 ### Download formats
 
@@ -2917,10 +2965,12 @@ Current useful env vars:
 - `HOST_URL=<hostname>` (dev/reverse-proxy only: Vite's allowed Host **and** the api's
   origin allowlist — `READFLOW_HOST_URL` is the same setting, so one value covers both)
 - `READFLOW_SCHEDULER_AUTOSTART=true|false`
-- `READFLOW_MEDIA_DIR=<path>` (**required**: rendered audio must live on a path that
-  survives a restart; `MediaStore` raises `MediaDirNotConfiguredError` with an
-  actionable message and the server does not start without it)
-- `READFLOW_VOICES_DIR=<relative path>`
+- `READFLOW_MEDIA_DIR=<path>` (**required**: the root of every account's durable data,
+  i.e. `users/<uuid>/{audio,voices}`; `DataRoot` raises
+  `MediaDirNotConfiguredError` with an actionable message and the server does not start
+  without it)
+- `READFLOW_VOICES_DIR=<relative path>` (the bundled example voice templates)
+- `READFLOW_MAX_VOICES_PER_USER=<count>` (default 20)
 - `READFLOW_MAX_SOURCE_BYTES=<bytes>` (default 64 MiB per job)
 
 Runtime defaults live in:
@@ -2950,7 +3000,7 @@ Do not remove or significantly change `server/Dockerfile` without preserving:
 - build context **`server/`**, not the repo root;
 - dependency layers before `COPY app/`;
 - the migration entrypoint and Alembic files in the single runtime stage;
-- built-in `voices/` and writable `/rendered-audio` for UID 10001;
+- bundled `voices/` templates and a writable `/data` for UID 10001;
 - no Torch/CUDA/Flash packages or build targets.
 
 **Podman GPU gotcha.** If audio.cpp fails with
@@ -3086,13 +3136,19 @@ Before assuming ffmpeg/MSE packaging is broken, inspect the interaction between:
 - `currentTimeSeconds`
 - terminal/completed-job transitions
 
-### 9. Reader settings persist, so tests must reset them
+### 9. Settings and seeded voices are module/process state, so tests must reset them
 
-`reader-settings.ts` keeps a module-level cache and writes to `localStorage`. A
-test that flips a toggle therefore leaks that layout into every later test in the
-same file. `ReaderPage.test.tsx` calls `resetReaderSettings()` +
-`invalidateReaderSettingsCache()` in `beforeEach` for exactly this reason. Add the
-same reset to any new suite that mounts `ReaderPage`.
+`state/user-settings.ts` keeps a module-level snapshot. A test that saves a setting
+leaks it into every later test in the same file, and `JobCreateForm` writes on every
+select change. Call `resetUserSettings()` in `beforeEach` (and `cleanup()` before
+resetting in a suite that toggles settings asynchronously, so the store notification
+is inside `act`). Any suite that mounts `ReaderPage`/`Settings` and interacts with
+controls needs the same reset.
+
+On the server, the seeded voices have generated UUIDs, so tests must not compare
+against `"suzy"`/`"howard"` after a resolved write. The `services` fixture exposes
+`services.voice_ids` (`seed_key → id`) for that; the API still accepts a seed key as
+an input alias, but rows store the UUID.
 
 ### 10. Playwright's `name` matching is substring-based
 
@@ -3161,7 +3217,9 @@ slider list inside it.
 - **`route.route` paths in the 401 matrix are generated**, so a new endpoint
   without auth fails `test_every_non_public_route_requires_a_session`. Keep
   `/api/auth/logout` in its public allowlist (it is deliberately idempotent).
-- **`READFLOW_MEDIA_DIR` is required and has no fallback.** Tests set it per
+- **`READFLOW_MEDIA_DIR` is required and has no fallback.** It is the data root
+  (`users/<uuid>/{audio,voices}`) and `DataRoot`/`MediaStore` derive every path from
+  it. Tests set it per
   case (`server/tests/conftest.py` fixture `app`, `test_media.py`), and
   `MediaStore` raises `MediaDirNotConfiguredError` otherwise. Do not "improve"
   this with a temp-dir default: that is the bug (see "Rendered media is
@@ -3199,7 +3257,7 @@ Library page (`/`, `/library/:folderId`):
 
 Trash page (`/trash`):
 
-- **the same sidebar as the library** (`LibraryShell`), with Trash highlighted
+- **the same sidebar as the library** (`AppShell`), with Trash highlighted
   instead of Library; the page loads `GET /api/library` alongside `GET /api/trash`
   so the folder tree and its Trash badge are real. Without that snapshot (an
   initial load failure) it falls back to a sidebar-less error page.
@@ -3235,10 +3293,24 @@ Reader page:
 - auto-advance to the next job in the folder when a job ends (strict order,
   continuous play on by default); an "End of <folder>" card with Replay when
   the folder is finished
-- reader settings (playback speed, motion, conveyor, jump buttons, window size) persisted per device,
-  in the same centered settings dialog at every width (a near-full-screen card on a phone)
+- reader settings (playback speed, motion, conveyor, jump buttons, window size) stored
+  on the account and edited through the same `ReaderSettingsSections` the settings page
+  uses, in one centered dialog at every width
 - a phone bottom dock with the transport and conveyor in the thumb zone
 - allow download of rendered contiguous audio as m4a, mp3, opus, flac or wav
+
+Settings pages (`/settings/playback`, `/settings/voices`):
+
+- the sidebar's top-level entries are **Library / Settings / Trash**. On a settings
+  route the contextual list below them is `Playback` and `Voices` instead of the folder
+  tree; library and trash keep the folders. `SettingsLayout` renders the shared
+  `AppShell`.
+- **Playback** — the same controls as the reader's settings dialog (speed, continuous
+  play, motion, conveyor, jump buttons, smart follow, skip steps, device-local buffer
+  window) plus a reset that writes the defaults back to the account.
+- **Voices** — the account's voice list with reference-audio preview, model assignment,
+  edit/delete, and a create dialog that records with the microphone or uploads audio.
+  The client re-encodes to mono PCM WAV before sending.
 
 Admin page:
 
@@ -3510,7 +3582,7 @@ Container distribution round (two passes):
 2. **Build fixes.** The api build context is now `server/` (it used to be the
    repo root while COPY assumed `server/`, so it always failed); the missing
    `curl` in the CUDA base is installed; `libsndfile1-2` (nonexistent) is
-   `libsndfile1`; `server/voices/` is baked in so `VoiceRegistry` can start;
+   `libsndfile1`; `server/voices/` is baked in so `VoiceTemplates` can seed accounts;
    the app user moved to UID 10001.
 3. **flash-attn without a compiler.** `torch` pinned to 2.9.0 (CUDA 12.8) so the
    prebuilt `cu12torch2.9` flash-attn wheel applies; the api Dockerfile became
@@ -3648,7 +3720,7 @@ Trash navigation round:
    when a live refresh removes an entry so a stale id can never be restored or
    purged.
 3. **The Trash route shares the library's sidebar** through a new
-   `LibraryShell` (tree + phone drawer), with Trash as the highlighted entry.
+   `AppShell` (tree + phone drawer), with Trash as the highlighted entry.
    The shell also took over the open-folder expansion and drawer state from
    `LibraryPage`, so the two routes cannot drift.
 
@@ -3861,7 +3933,7 @@ Create-job defaults round:
 
 1. **The create form remembers the model and voice you picked last.** The
    selection is stored per user (`User.preferred_model_id/.preferred_voice_id`,
-   `app/users/preferences.py`) and shipped as `GET`/`PUT /api/preferences`, so a
+   `app/users/settings.py`) and shipped as `GET`/`PUT /api/settings`, so a
    user who is not on the global default no longer re-selects it for every job.
    The form writes on each select change, and the remembered choice now precedes
    the resident (GPU) one as the form's default. See “Remembered create-job

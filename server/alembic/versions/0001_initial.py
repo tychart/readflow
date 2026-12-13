@@ -1,8 +1,11 @@
-"""initial schema
+"""Initial schema (the single base revision).
 
-Revision ID: aec8dd268076
+ReadFlow is pre-1.0 and the schema is squashed whenever the layout changes
+meaningfully, so `alembic upgrade head` builds the current schema from empty.
+An older database must be recreated rather than upgraded.
+
+Revision ID: 0001_initial
 Revises:
-Create Date: 2026-11-15 20:37:33.443250+00:00
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision = "aec8dd268076"
+revision = "0001_initial"
 down_revision = None
 branch_labels = None
 depends_on = None
@@ -69,6 +72,24 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("preferred_model_id", sa.Text(), nullable=True),
         sa.Column("preferred_voice_id", sa.Text(), nullable=True),
+        sa.Column("skip_back_seconds", sa.Integer(), server_default=sa.text("10"), nullable=False),
+        sa.Column(
+            "skip_forward_seconds", sa.Integer(), server_default=sa.text("10"), nullable=False
+        ),
+        sa.Column(
+            "playback_rate", sa.Float(precision=53), server_default=sa.text("1.0"), nullable=False
+        ),
+        sa.Column("continuous_play", sa.Boolean(), server_default=sa.text("true"), nullable=False),
+        sa.Column("motion_mode", sa.Text(), server_default=sa.text("'auto'"), nullable=False),
+        sa.Column("show_conveyor", sa.Boolean(), server_default=sa.text("true"), nullable=False),
+        sa.Column(
+            "show_chunk_jump_buttons", sa.Boolean(), server_default=sa.text("true"), nullable=False
+        ),
+        sa.Column("smart_follow", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column(
+            "conveyor_window_size", sa.Text(), server_default=sa.text("'auto'"), nullable=False
+        ),
+        sa.Column("voices_seeded_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("username"),
     )
@@ -145,6 +166,34 @@ def upgrade() -> None:
     )
     op.create_index("sessions_user_id_idx", "sessions", ["user_id"], unique=False)
     op.create_table(
+        "voices",
+        sa.Column("id", sa.Text(), nullable=False),
+        sa.Column("user_id", sa.Text(), nullable=False),
+        sa.Column("display_name", sa.Text(), nullable=False),
+        sa.Column("description", sa.Text(), nullable=True),
+        sa.Column("reference_text", sa.Text(), nullable=False),
+        sa.Column("reference_audio_bytes", sa.Integer(), nullable=False),
+        sa.Column("reference_audio_seconds", sa.Float(precision=53), nullable=False),
+        sa.Column(
+            "model_ids",
+            postgresql.JSONB(astext_type=sa.Text()),
+            server_default=sa.text("'[]'::jsonb"),
+            nullable=False,
+        ),
+        sa.Column("seed_key", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(
+        "voices_user_name_idx",
+        "voices",
+        ["user_id", sa.literal_column("lower(display_name)")],
+        unique=True,
+    )
+    op.create_index("voices_user_seed_idx", "voices", ["user_id", "seed_key"], unique=True)
+    op.create_table(
         "chunks",
         sa.Column("job_id", sa.Text(), nullable=False),
         sa.Column("index", sa.Integer(), nullable=False),
@@ -158,8 +207,6 @@ def upgrade() -> None:
         sa.Column("status", sa.Text(), nullable=False),
         sa.Column("start_seconds", sa.Float(precision=53), nullable=False),
         sa.Column("duration_seconds", sa.Float(precision=53), nullable=False),
-        sa.Column("segment_path", sa.Text(), nullable=True),
-        sa.Column("wav_path", sa.Text(), nullable=True),
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("parent_chunk_index", sa.Integer(), nullable=True),
         sa.Column("deprecated", sa.Boolean(), nullable=False),
@@ -227,6 +274,9 @@ def downgrade() -> None:
     )
     op.drop_index("chunks_job_idx", table_name="chunks")
     op.drop_table("chunks")
+    op.drop_index("voices_user_seed_idx", table_name="voices")
+    op.drop_index("voices_user_name_idx", table_name="voices")
+    op.drop_table("voices")
     op.drop_index("sessions_user_id_idx", table_name="sessions")
     op.drop_table("sessions")
     op.drop_index("jobs_user_submitted_idx", table_name="jobs")

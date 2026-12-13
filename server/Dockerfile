@@ -59,8 +59,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 readflow \
     && useradd --uid 10001 --gid 10001 --create-home readflow \
-    && mkdir -p /rendered-audio \
-    && chown readflow:readflow /rendered-audio
+    && mkdir -p /data \
+    && chown readflow:readflow /data
 
 WORKDIR /app
 

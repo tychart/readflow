@@ -6,33 +6,44 @@ import type { LibrarySnapshot } from "../../types/api";
 import { LibraryTree } from "./LibraryTree";
 import { folderPath } from "./library-model";
 
-interface LibraryShellProps {
-  snapshot: LibrarySnapshot;
+interface AppShellProps {
+  /** The library snapshot, or null on routes that do not need folders. */
+  snapshot: LibrarySnapshot | null;
   /** The folder route; `null` is the library root. */
   currentFolderId: string | null;
   /**
-   * Which top-level tree entry the route is on. The trash shares this frame and
-   * simply marks Trash as current instead of Library.
+   * Which top-level destination the route is on. The same frame is shared by
+   * the library, trash and settings routes; only the highlighted entry and the
+   * contextual list below the divider differ.
    */
-  currentPage?: "library" | "trash";
+  currentPage?: "library" | "trash" | "settings";
+  /** The highlighted settings page while `currentPage` is "settings". */
+  settingsPage?: SettingsPage;
   children: ReactNode;
 }
 
+export type SettingsPage = "playback" | "voices";
+
+const SETTINGS_ROUTES: Record<SettingsPage, string> = {
+  playback: "/settings/playback",
+  voices: "/settings/voices",
+};
+
 /**
- * The library frame: folder tree on the left (drawer on phones), content on the
+ * The app frame: navigation on the left (a drawer on phones), content on the
  * right.
  *
- * Shared by the library and trash routes so the sidebar is identical — the same
- * folders, the same Trash entry, the same phone drawer — and only the highlighted
- * top-level entry differs. A page that renders it owns its own outer container
- * (width, padding) and banners; the shell is only the two-column body.
+ * Shared by the library, trash and settings routes so the sidebar is identical
+ * everywhere — the same top-level entries, the same folders when relevant — and
+ * only the highlighted entry and the contextual list change.
  */
-export function LibraryShell({
+export function AppShell({
   snapshot,
   currentFolderId,
   currentPage = "library",
+  settingsPage,
   children,
-}: LibraryShellProps) {
+}: AppShellProps) {
   const navigate = useNavigate();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -43,7 +54,7 @@ export function LibraryShell({
 
   // Keep the path to the open folder expanded whenever the route changes.
   useEffect(() => {
-    if (!currentFolderId) return;
+    if (!snapshot || !currentFolderId) return;
     const ancestors = folderPath(snapshot.folders, currentFolderId);
     if (ancestors.length === 0) return;
     setExpanded((previous) => {
@@ -60,7 +71,7 @@ export function LibraryShell({
   // navigating away from.
   useEffect(() => {
     setDrawerOpen(false);
-  }, [currentFolderId]);
+  }, [currentFolderId, currentPage, settingsPage]);
 
   const openFolder = (folderId: string | null) => {
     navigate(folderId ? `/library/${folderId}` : "/");
@@ -69,6 +80,11 @@ export function LibraryShell({
 
   const openTrash = () => {
     navigate("/trash");
+    setDrawerOpen(false);
+  };
+
+  const openSettings = (page: SettingsPage) => {
+    navigate(SETTINGS_ROUTES[page]);
     setDrawerOpen(false);
   };
 
@@ -86,9 +102,11 @@ export function LibraryShell({
       currentFolderId={currentFolderId}
       currentPage={currentPage}
       expanded={expanded}
+      onOpenSettings={openSettings}
       onOpenTrash={openTrash}
       onSelectFolder={openFolder}
       onToggleExpanded={toggleExpanded}
+      settingsPage={settingsPage}
       snapshot={snapshot}
     />
   );
@@ -112,7 +130,7 @@ export function LibraryShell({
               strokeWidth="1.6"
             />
           </svg>
-          Folders
+          {currentPage === "settings" ? "Settings" : "Folders"}
         </button>
       ) : null}
 
@@ -121,7 +139,7 @@ export function LibraryShell({
       {isPhone && drawerOpen ? (
         <div className="fixed inset-0 z-50 flex">
           <button
-            aria-label="Close folders"
+            aria-label="Close navigation"
             className="absolute inset-0 bg-black/50"
             onClick={() => setDrawerOpen(false)}
             type="button"

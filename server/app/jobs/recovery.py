@@ -23,7 +23,7 @@ from app.jobs.models import ChunkRecord, ChunkStatus, Job
 # "Is this written take's audio still playable on disk?" Answered by
 # `MediaStore.chunk_files_exist`, which owns the filesystem layout; the plan is
 # pure so it can be tested without a media dir.
-AudioExists = Callable[[str, ChunkRecord], bool]
+AudioExists = Callable[[str, str, ChunkRecord], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +127,7 @@ def plan_startup_recovery(
         if (
             chunk.status == ChunkStatus.WRITTEN
             and audio_exists is not None
-            and not audio_exists(job.id, chunk)
+            and not audio_exists(job.user_id, job.id, chunk)
         ):
             requeue.append(chunk)
             missing_audio.append(chunk)

@@ -47,14 +47,34 @@ class User:
     # same on every device). Seconds; kept in step with the player's clamps.
     skip_back_seconds: int = 10
     skip_forward_seconds: int = 10
+    # ── Reader / playback preferences ──────────────────────────────────────
+    # Account-level, so the same listener gets the same transport and reading
+    # experience in every browser. The streaming buffer window deliberately
+    # stays device-local (`web/src/state/playback-buffer.ts`): it depends on
+    # that device's memory, not on the account.
+    playback_rate: float = 1.0
+    continuous_play: bool = True
+    motion_mode: str = "auto"
+    show_conveyor: bool = True
+    show_chunk_jump_buttons: bool = True
+    smart_follow: bool = False
+    conveyor_window_size: str = "auto"
+    # When the account's example voices were seeded. `None` means "not yet",
+    # which is what lets startup backfill an account exactly once without
+    # recreating voices the user has deliberately deleted.
+    voices_seeded_at: float | None = None
 
 
 @dataclass(slots=True)
-class CustomVoice:
-    """An account-owned reference voice.
+class Voice:
+    """One account-owned reference voice.
 
-    The WAV path is derived from ``(user_id, id)`` under the configured media
-    root and is intentionally not persisted.
+    Every voice — including the seeded Suzy/Howard examples — is a copy under
+    the owner's data directory, so the WAV/transcript/meta paths are derived
+    from ``(user_id, id)`` and are intentionally not persisted. ``seed_key`` is
+    the template a voice was copied from (``"suzy"``/``"howard"``) and only
+    exists so seeding is idempotent; users can rename, re-record or delete a
+    seeded voice like any other.
     """
 
     id: str
@@ -64,6 +84,10 @@ class CustomVoice:
     reference_audio_bytes: int
     reference_audio_seconds: float
     description: str | None = None
+    # Models this voice may be used with. Empty means "none", which the service
+    # never stores (it validates at least one capable model).
+    model_ids: tuple[str, ...] = ()
+    seed_key: str | None = None
     created_at: float = field(default_factory=utc_now)
     updated_at: float = field(default_factory=utc_now)
 

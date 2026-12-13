@@ -3,7 +3,7 @@
 # Fast container smoke test for the ReadFlow api image.
 #
 # Boots the image with the fake provider (no GPU, no model download) and checks
-# that it starts, reports healthy, and has every built-in voice baked in. This
+# that it starts, reports healthy, and has every bundled voice template baked in. This
 # catches the failure modes that are invisible in `docker build`: a broken venv,
 # a missing voices directory, a bad entrypoint.
 #
@@ -35,7 +35,7 @@ echo "==> starting $IMAGE with the fake provider (no GPU)"
 "$ENGINE" run -d --name "$CONTAINER" -p "${PORT}:8000" \
   -e READFLOW_TTS_PROVIDER=fake \
   -e READFLOW_SCHEDULER_AUTOSTART=false \
-  -e READFLOW_MEDIA_DIR=/rendered-audio \
+  -e READFLOW_MEDIA_DIR=/data \
   "$IMAGE" >/dev/null
 
 echo "==> waiting for /health on 127.0.0.1:${PORT}"
@@ -58,18 +58,18 @@ case "$health" in
   *) echo "error: unexpected /health payload" >&2; exit 1 ;;
 esac
 
-# The voice registry fails fast when a voice directory is incomplete, so the
+# The voice templates fail fast when a directory is incomplete, so the
 # files being present in the image is the thing worth asserting here. (The
 # `/api/voices` route requires a session since accounts landed, so querying it
 # would only test the auth gate.)
-echo "==> checking the built-in voices are baked into the image"
+echo "==> checking the bundled voice templates are baked into the image"
 for expected in suzy howard; do
   for file in ref.wav ref.txt meta.json; do
-    if ! "$ENGINE" exec "$CONTAINER" test -f "/app/server/voices/$expected/$file"; then
+    if ! "$ENGINE" exec "$CONTAINER" test -f "/app/voices/$expected/$file"; then
       echo "error: voice '$expected' is missing $file in the image" >&2
       exit 1
     fi
   done
 done
 
-echo "==> OK: $IMAGE starts, is healthy, and has the built-in voices"
+echo "==> OK: $IMAGE starts, is healthy, and has the bundled voice templates"

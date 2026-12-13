@@ -281,7 +281,7 @@ it("renders the tree and opens a folder", async () => {
   expect(await screen.findByText("Loose essay")).toBeInTheDocument();
   expect(screen.queryByText("Dune")).not.toBeInTheDocument();
 
-  const tree = screen.getByRole("navigation", { name: "Folders" });
+  const tree = screen.getByRole("navigation", { name: "Navigation" });
   await user.click(within(tree).getByRole("button", { name: "Books" }));
 
   expect(
@@ -343,7 +343,7 @@ it("creates a folder in the open folder", async () => {
       parent_id: "books",
     });
   });
-  const tree = screen.getByRole("navigation", { name: "Folders" });
+  const tree = screen.getByRole("navigation", { name: "Navigation" });
   expect(await within(tree).findByText("Audiobooks")).toBeInTheDocument();
 });
 
@@ -572,7 +572,7 @@ it("shows the library sidebar on the trash route with Trash selected", async () 
   installTrash();
   renderLibrary("/trash");
 
-  const tree = await screen.findByRole("navigation", { name: "Folders" });
+  const tree = await screen.findByRole("navigation", { name: "Navigation" });
   expect(within(tree).getByRole("button", { name: /^Trash/ })).toHaveAttribute(
     "aria-current",
     "page",
@@ -655,7 +655,7 @@ it("keeps the trash entry above the folders in the sidebar", async () => {
   installApi();
   renderLibrary("/library/books");
 
-  const tree = await screen.findByRole("navigation", { name: "Folders" });
+  const tree = await screen.findByRole("navigation", { name: "Navigation" });
   const trash = within(tree).getByRole("button", { name: /^Trash/ });
   const books = within(tree).getByRole("button", { name: "Books" });
 

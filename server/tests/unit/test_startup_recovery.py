@@ -40,9 +40,9 @@ def _write_audio(store: MediaStore, job_id: str, chunk: ChunkRecord) -> None:
     Bypasses ffmpeg on purpose: these tests are about *which* paths are checked,
     and `test_media.py` covers how the files get there.
     """
-    store.job_dir(job_id)
-    store.init_segment_path(job_id).write_bytes(b"init")
-    store.segment_path(job_id, chunk.index, chunk.version).write_bytes(b"segment")
+    store.job_dir("local", job_id)
+    store.init_segment_path("local", job_id).write_bytes(b"init")
+    store.segment_path("local", job_id, chunk.index, chunk.version).write_bytes(b"segment")
 
 
 async def _job_with_chunks(manager: JobManager, *, written: int = 2) -> tuple[Job, list]:
@@ -109,7 +109,7 @@ async def test_a_written_chunk_with_missing_audio_is_requeued_and_cleared() -> N
 
     # Only chunk 0's audio survived the restart.
     plan = plan_startup_recovery(
-        await manager.get_job(job.id), lambda job_id, chunk: chunk.index == 0
+        await manager.get_job(job.id), lambda user_id, job_id, chunk: chunk.index == 0
     )
 
     assert [chunk.index for chunk in plan.requeue] == [1]
@@ -144,7 +144,7 @@ async def test_recovery_restores_a_written_take_that_lost_its_audio() -> None:
     manager = _manager()
     job, _chunks = await _job_with_chunks(manager)
 
-    await manager.recover_after_restart(lambda job_id, chunk: chunk.index != 1)
+    await manager.recover_after_restart(lambda user_id, job_id, chunk: chunk.index != 1)
 
     recovered = await manager.get_job(job.id)
     lost = recovered.active_chunk(1)
@@ -203,7 +203,7 @@ async def test_a_job_that_lost_only_its_init_segment_is_requeued(tmp_path: Path)
     store = _store(tmp_path)
     job = await _job_with_rendered_audio(manager, store)
 
-    store.init_segment_path(job.id).unlink()
+    store.init_segment_path("local", job.id).unlink()
 
     await manager.recover_after_restart(store.chunk_files_exist)
 
@@ -220,7 +220,7 @@ async def test_recovery_leaves_a_finished_job_with_intact_audio_alone() -> None:
     assert finished.status == JobStatus.COMPLETED
     updated_before = finished.updated_at
 
-    result = await manager.recover_after_restart(lambda job_id, chunk: True)
+    result = await manager.recover_after_restart(lambda user_id, job_id, chunk: True)
 
     assert result.recovered == ()
     assert (await manager.get_job(job.id)).updated_at == updated_before
@@ -234,7 +234,7 @@ async def test_a_completed_job_whose_audio_vanished_is_revived() -> None:
     await manager.finish_planning(job.id)
     assert (await manager.get_job(job.id)).status == JobStatus.COMPLETED
 
-    await manager.recover_after_restart(lambda job_id, chunk: False)
+    await manager.recover_after_restart(lambda user_id, job_id, chunk: False)
 
     revived = await manager.get_job(job.id)
     assert revived.status in {JobStatus.QUEUED, JobStatus.PLAYING}

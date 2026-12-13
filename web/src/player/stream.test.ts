@@ -5,11 +5,7 @@ import {
   resetPlaybackBuffer,
   setPlaybackBuffer,
 } from "../state/playback-buffer";
-import {
-  invalidateReaderSettingsCache,
-  resetReaderSettings,
-  setReaderSettings,
-} from "../state/reader-settings";
+import { resetUserSettings, setUserSettings } from "../state/user-settings";
 import type { Chunk } from "../types/api";
 import { resetPlayerStore, usePlayerStore } from "./player-store";
 import type { PlaylistChapter } from "./playlist";
@@ -81,8 +77,8 @@ beforeEach(() => {
   resetPlayerStore();
   resetPlaybackBuffer();
   invalidatePlaybackBufferCache();
-  resetReaderSettings();
-  invalidateReaderSettingsCache();
+  resetUserSettings();
+  resetUserSettings();
   // A small window keeps the decision arithmetic obvious.
   setPlaybackBuffer({ aheadChunks: 2, behindChunks: 1 });
   vi.clearAllMocks();
@@ -174,7 +170,7 @@ describe("ensureStreamAhead", () => {
   });
 
   test("does not continue when continuous play is off", async () => {
-    setReaderSettings({ continuousPlay: false });
+    setUserSettings({ continuousPlay: false });
     openChapter({ nextJobId: "job-2" });
 
     await ensureStreamAhead();

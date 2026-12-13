@@ -8,7 +8,7 @@ import pytest
 from app.jobs.models import ChunkRecord
 from app.synthesis.catalog import DEFAULT_MODEL_ID
 from app.synthesis.provider import AudioCppProvider, validate_wav_bytes
-from app.voices.registry import VoicePrompt
+from app.voices.prompt import VoicePrompt
 
 pytestmark = [
     pytest.mark.audio_cpp,

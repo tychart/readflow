@@ -6,9 +6,10 @@ import {
   useState,
 } from "react";
 
-import { useUserPreferences } from "../../hooks/useUserPreferences";
+import { useUserSettings } from "../../hooks/useUserSettings";
 import { api } from "../../lib/api";
 import { DEFAULT_MODEL_ID, FALLBACK_MODELS } from "../../lib/models";
+import { saveUserSettings } from "../../state/user-settings";
 import type { ModelDefinition, Voice } from "../../types/api";
 import { VoiceManagerDialog } from "./VoiceManagerDialog";
 
@@ -45,7 +46,7 @@ export function JobCreateForm({
   const [modelTouched, setModelTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [managingVoices, setManagingVoices] = useState(false);
-  const preferences = useUserPreferences();
+  const settings = useUserSettings();
 
   useEffect(() => {
     let cancelled = false;
@@ -70,14 +71,14 @@ export function JobCreateForm({
 
   useEffect(() => {
     if (modelTouched) return;
-    const preferred = preferences?.model_id;
+    const preferred = settings.modelId;
     if (preferred && models.some((model) => model.id === preferred)) {
       setModelId(preferred);
       return;
     }
     const defaultModel = models.find((model) => model.is_default) ?? models[0];
     if (defaultModel) setModelId(defaultModel.id);
-  }, [modelTouched, models, preferences?.model_id]);
+  }, [modelTouched, models, settings.modelId]);
 
   const compatibleVoices = useMemo(
     () =>
@@ -92,25 +93,27 @@ export function JobCreateForm({
     ) {
       return;
     }
-    const preferred = preferences?.voice_id;
+    // Remembered choice, then the account's effective default (the seeded
+    // example), then whatever is compatible.
+    const preferred = settings.voiceId ?? settings.defaultVoiceId;
     if (preferred && compatibleVoices.some((voice) => voice.id === preferred)) {
       setVoiceId(preferred);
       return;
     }
     setVoiceId(compatibleVoices[0]?.id ?? "");
-  }, [compatibleVoices, preferences?.voice_id, voiceId, voiceTouched]);
+  }, [
+    compatibleVoices,
+    settings.defaultVoiceId,
+    settings.voiceId,
+    voiceId,
+    voiceTouched,
+  ]);
 
   const rememberSelection = useCallback(
     (nextModelId: string, nextVoiceId: string) => {
       if (!nextVoiceId) return;
-      void api
-        .updatePreferences({
-          model_id: nextModelId,
-          voice_id: nextVoiceId,
-        })
-        .catch(() => {
-          // Preference persistence is best-effort; creating the job is not.
-        });
+      // Best-effort: creating the job must not depend on remembering a choice.
+      void saveUserSettings({ modelId: nextModelId, voiceId: nextVoiceId });
     },
     [],
   );
@@ -143,8 +146,6 @@ export function JobCreateForm({
   const selectedModel =
     models.find((model) => model.id === modelId) ?? models[0];
   const canSubmit = Boolean((text.trim() || file) && voiceId && !submitting);
-  const builtins = compatibleVoices.filter((voice) => voice.kind === "builtin");
-  const custom = compatibleVoices.filter((voice) => voice.kind === "custom");
 
   return (
     <>
@@ -195,24 +196,11 @@ export function JobCreateForm({
                 }}
                 value={voiceId}
               >
-                {builtins.length ? (
-                  <optgroup label="Built-in">
-                    {builtins.map((voice) => (
-                      <option key={voice.id} value={voice.id}>
-                        {voice.display_name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-                {custom.length ? (
-                  <optgroup label="My voices">
-                    {custom.map((voice) => (
-                      <option key={voice.id} value={voice.id}>
-                        {voice.display_name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
+                {compatibleVoices.map((voice) => (
+                  <option key={voice.id} value={voice.id}>
+                    {voice.display_name}
+                  </option>
+                ))}
               </select>
             </div>
             <div>

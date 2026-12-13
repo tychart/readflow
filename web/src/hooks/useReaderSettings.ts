@@ -1,18 +1,38 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import {
-  getReaderSettings,
+  getUserSettings,
   type ReaderSettings,
   resolveAnimatedMotion,
-  subscribeReaderSettings,
-} from "../state/reader-settings";
+  subscribeUserSettings,
+} from "../state/user-settings";
 
-/** Reader preferences, shared across every component on the page. */
+/** The reader-relevant slice of the account's settings. */
 export function useReaderSettings(): ReaderSettings {
-  return useSyncExternalStore(
-    subscribeReaderSettings,
-    getReaderSettings,
-    getReaderSettings,
+  const settings = useSyncExternalStore(
+    subscribeUserSettings,
+    getUserSettings,
+    getUserSettings,
+  );
+  return useMemo(
+    () => ({
+      motionMode: settings.motionMode,
+      showConveyor: settings.showConveyor,
+      showChunkJumpButtons: settings.showChunkJumpButtons,
+      smartFollow: settings.smartFollow,
+      conveyorWindowSize: settings.conveyorWindowSize,
+      continuousPlay: settings.continuousPlay,
+      playbackRate: settings.playbackRate,
+    }),
+    [
+      settings.motionMode,
+      settings.showConveyor,
+      settings.showChunkJumpButtons,
+      settings.smartFollow,
+      settings.conveyorWindowSize,
+      settings.continuousPlay,
+      settings.playbackRate,
+    ],
   );
 }
 

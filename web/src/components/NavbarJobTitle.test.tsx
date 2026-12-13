@@ -2,11 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  invalidateReaderSettingsCache,
-  resetReaderSettings,
-  setReaderSettings,
-} from "../state/reader-settings";
+import { resetUserSettings, setUserSettings } from "../state/user-settings";
 import { NavbarJobTitle } from "./NavbarJobTitle";
 
 const originalMatchMedia = window.matchMedia;
@@ -32,8 +28,8 @@ function stubMatchMedia(reduceMotion: boolean) {
 beforeEach(() => {
   // Reader preferences persist to localStorage; a test that flips one must not
   // leak it into the next (the reduced-motion case below sets one).
-  resetReaderSettings();
-  invalidateReaderSettingsCache();
+  resetUserSettings();
+  resetUserSettings();
   stubMatchMedia(false);
 });
 
@@ -104,7 +100,7 @@ describe("NavbarJobTitle", () => {
   });
 
   it("follows the reader's motion setting even when the OS allows motion", async () => {
-    setReaderSettings({ motionMode: "reduced" });
+    setUserSettings({ motionMode: "reduced" });
     const user = userEvent.setup();
     const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     render(<NavbarJobTitle title="Chapter 4" />);

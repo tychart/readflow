@@ -8,6 +8,8 @@ the cookie.
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.api.deps import current_session, get_app_services
@@ -28,6 +30,8 @@ from app.schemas.auth import (
     UserResponse,
     user_response,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class AuthRouter:
@@ -71,6 +75,13 @@ class AuthRouter:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (AuthError, PasswordError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            # Give the first account its example voices before it can create a
+            # job. A failure is logged rather than undoing the account: startup
+            # backfills any account whose seed did not finish.
+            try:
+                await app_services.voice_seeder.ensure_for_user(user)
+            except Exception:
+                logger.exception("Could not seed example voices for the first account")
             token, user = await app_services.auth.login(
                 payload.username, payload.password, client_key=_client_key(request)
             )

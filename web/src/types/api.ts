@@ -150,30 +150,47 @@ export interface ModelDefinition {
   precision: string;
   warnings: string[];
   is_default: boolean;
+  /** Whether this package accepts a reference WAV + transcript. */
+  supports_voice_cloning?: boolean;
 }
 
+/**
+ * One account-owned voice.
+ *
+ * Every voice is an owned copy (seeded examples included), so there is no
+ * built-in/custom distinction. `compatible_model_ids` is the user's assignment,
+ * enforced by the server for job creation and voice changes.
+ */
 export interface Voice {
   id: string;
   display_name: string;
   description: string | null;
-  kind: "builtin" | "custom";
+  reference_text: string;
   compatible_model_ids: string[];
   reference_audio_seconds: number | null;
   created_at: string | null;
 }
 
 /**
- * The user's remembered create-job selections.
+ * One account's settings, as the API stores them.
  *
- * `null` means nothing has been chosen yet, so the form falls back to the
- * scheduler affinity hint and then the app defaults.
+ * The streaming buffer window is deliberately absent: it is device-local
+ * (`state/playback-buffer.ts`) because it depends on the device's memory.
  */
-export interface UserPreferences {
+export interface UserSettings {
   model_id: string | null;
   voice_id: string | null;
-  /** Per-account skip steps, in seconds. */
+  /** Derived: the voice a new job uses when none is named. */
+  default_voice_id: string | null;
   skip_back_seconds: number;
   skip_forward_seconds: number;
+  playback_rate: number;
+  continuous_play: boolean;
+  motion_mode: "auto" | "reduced" | "always";
+  show_conveyor: boolean;
+  show_chunk_jump_buttons: boolean;
+  smart_follow: boolean;
+  conveyor_window_size: "auto" | "3" | "4" | "5";
 }
 
 export interface AdminConfig {

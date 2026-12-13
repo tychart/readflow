@@ -776,7 +776,9 @@ class SchedulerService:
         # can show it in flight; the end-of-tick broadcast sees it completed.
         await self._broadcast_scheduler_state()
         try:
-            results = await self._worker.render_batch(model_id, batch)
+            results = await self._worker.render_batch(
+                model_id, batch, user_id=jobs_by_id[batch[0].job_id].user_id
+            )
         except asyncio.CancelledError:
             raise
         except (SynthesisTimeoutError, SynthesisUnavailableError) as exc:

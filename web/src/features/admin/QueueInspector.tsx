@@ -415,7 +415,7 @@ export function QueueInspector() {
         id: draftVoice,
         display_name: draftVoice,
         description: null,
-        kind: "builtin",
+        reference_text: "",
         compatible_model_ids: selected ? [selected.model_id] : [],
         reference_audio_seconds: null,
         created_at: null,

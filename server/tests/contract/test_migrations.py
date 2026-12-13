@@ -46,7 +46,7 @@ async def _truncate(database: PostgresDatabase) -> None:
         await connection.execute(
             text(
                 "TRUNCATE users, sessions, folders, jobs, job_sources, chunks, "
-                "job_progress, trash_entries, custom_voices RESTART IDENTITY CASCADE"
+                "job_progress, trash_entries, voices RESTART IDENTITY CASCADE"
             )
         )
 
@@ -113,6 +113,6 @@ def test_the_schema_has_every_table_the_adapter_maps() -> None:
         "chunks",
         "job_progress",
         "trash_entries",
-        "custom_voices",
+        "voices",
     }
     assert set(schema.metadata.tables) == expected

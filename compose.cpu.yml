@@ -88,11 +88,11 @@ services:
       READFLOW_AUDIO_CPP_URL: ${READFLOW_AUDIO_CPP_URL:-http://audio-cpp:8080}
       READFLOW_SCHEDULER_AUTOSTART: ${READFLOW_SCHEDULER_AUTOSTART:-true}
       # Rendered audio lives on a volume, not in the container's /tmp.
-      READFLOW_MEDIA_DIR: /rendered-audio
+      READFLOW_MEDIA_DIR: /data
     volumes:
       # Rendered audio: kept until the user purges it, so it must
       # outlive the container.
-      - media:/rendered-audio
+      - data:/data
     expose:
       - "8000"
     healthcheck:
@@ -126,5 +126,5 @@ services:
       retries: 3
 
 volumes:
-  media:
+  data:
   pgdata:

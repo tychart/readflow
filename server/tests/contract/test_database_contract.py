@@ -28,7 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.identity import DEFAULT_USER_ID
 from app.core.time import to_iso
 from app.db.memory import MemoryDatabase
-from app.db.models import CustomVoice, Session, User
+from app.db.models import Session, User, Voice
 from app.db.protocols import Database
 from app.jobs.models import ChunkRecord, ChunkStatus, Job, JobStatus
 
@@ -74,7 +74,7 @@ async def _truncate(database: Database) -> None:
         await connection.execute(
             text(
                 "TRUNCATE users, sessions, folders, jobs, job_sources, chunks, "
-                "job_progress, trash_entries, custom_voices RESTART IDENTITY CASCADE"
+                "job_progress, trash_entries, voices RESTART IDENTITY CASCADE"
             )
         )
 
@@ -492,17 +492,19 @@ async def test_folders_and_trash_are_user_scoped(database: Database) -> None:
         assert await uow.folders.next_position(DEFAULT_USER_ID, None) == 1
 
 
-async def test_custom_voices_are_owned_persisted_and_usage_counted(
+async def test_voices_are_owned_persisted_and_usage_counted(
     database: Database,
 ) -> None:
-    voice = CustomVoice(
+    voice = Voice(
         id="voice-1",
         user_id=DEFAULT_USER_ID,
         display_name="Narrator",
         reference_text="The exact reference transcript.",
         reference_audio_bytes=48_000,
         reference_audio_seconds=1.0,
+        model_ids=("qwen3_tts_0_6b_base_q8_0", "qwen3_tts_0_6b_base_bf16"),
         description="Calm voice",
+        seed_key="suzy",
     )
     async with database.transaction() as uow:
         await uow.voices.add(voice)
@@ -514,6 +516,8 @@ async def test_custom_voices_are_owned_persisted_and_usage_counted(
         stored = await uow.voices.get(DEFAULT_USER_ID, voice.id)
         assert stored is not None
         assert stored.reference_text == voice.reference_text
+        assert stored.model_ids == ("qwen3_tts_0_6b_base_q8_0", "qwen3_tts_0_6b_base_bf16")
+        assert stored.seed_key == "suzy"
         assert await uow.voices.get("someone-else", voice.id) is None
         unscoped = await uow.voices.get_any(voice.id)
         assert unscoped is not None
@@ -533,7 +537,7 @@ async def test_custom_voices_are_owned_persisted_and_usage_counted(
 
 
 async def test_custom_voice_names_are_unique_per_account(database: Database) -> None:
-    first = CustomVoice(
+    first = Voice(
         id="voice-duplicate-1",
         user_id=DEFAULT_USER_ID,
         display_name="Narrator",
@@ -541,7 +545,7 @@ async def test_custom_voice_names_are_unique_per_account(database: Database) -> 
         reference_audio_bytes=48_000,
         reference_audio_seconds=1.0,
     )
-    duplicate = CustomVoice(
+    duplicate = Voice(
         id="voice-duplicate-2",
         user_id=DEFAULT_USER_ID,
         display_name="narrator",
@@ -553,6 +557,35 @@ async def test_custom_voice_names_are_unique_per_account(database: Database) -> 
         await uow.voices.add(first)
 
     with pytest.raises(ValueError, match="already exists"):
+        async with database.transaction() as uow:
+            await uow.voices.add(duplicate)
+
+
+async def test_a_seed_is_copied_once_per_account(database: Database) -> None:
+    first = Voice(
+        id="voice-seed-1",
+        user_id=DEFAULT_USER_ID,
+        display_name="Suzy",
+        reference_text="First transcript.",
+        reference_audio_bytes=48_000,
+        reference_audio_seconds=1.0,
+        model_ids=("qwen3_tts_0_6b_base_q8_0",),
+        seed_key="suzy",
+    )
+    duplicate = Voice(
+        id="voice-seed-2",
+        user_id=DEFAULT_USER_ID,
+        display_name="Another Suzy",
+        reference_text="Second transcript.",
+        reference_audio_bytes=48_000,
+        reference_audio_seconds=1.0,
+        model_ids=("qwen3_tts_0_6b_base_q8_0",),
+        seed_key="suzy",
+    )
+    async with database.transaction() as uow:
+        await uow.voices.add(first)
+
+    with pytest.raises(ValueError, match="already been seeded"):
         async with database.transaction() as uow:
             await uow.voices.add(duplicate)
 

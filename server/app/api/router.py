@@ -36,7 +36,6 @@ from app.schemas.api import (
     ChunkReprocessRequest,
     ChunkVersionRequest,
     CreateJobResponse,
-    CustomVoiceUpdateRequest,
     JobDetailResponse,
     JobManifestResponse,
     JobSummaryResponse,
@@ -45,15 +44,17 @@ from app.schemas.api import (
     RuntimeStatusResponse,
     SchedulerStateResponse,
     UpdateVoiceRequest,
-    UserPreferencesResponse,
-    UserPreferencesUpdateRequest,
+    UserSettingsResponse,
+    UserSettingsUpdateRequest,
     VoiceResponse,
+    VoiceUpdateRequest,
     WsEnvelope,
     chunk_to_response,
     job_to_summary,
 )
 from app.synthesis.catalog import MODEL_BY_ID, public_models
-from app.voices.catalog import VoiceNotFoundError
+from app.users.settings import SettingsValidationError
+from app.voices.catalog import VoiceNotFoundError, VoiceUnavailableError
 from app.voices.service import VoiceConflictError, VoiceValidationError
 
 VOICE_FORM_OVERHEAD_BYTES = 64 * 1024
@@ -161,6 +162,49 @@ async def _read_job_form(request: Request, max_source_bytes: int) -> FormData:
 def _read_form_file(form: FormData, name: str) -> UploadFile | None:
     value = form.get(name)
     return value if isinstance(value, UploadFile) else None
+
+
+def _form_model_ids(form: FormData) -> list[str] | None:
+    """Repeated `model_ids` fields. Omitted means "every capable model"."""
+    values = [str(value) for value in form.getlist("model_ids") if str(value).strip()]
+    return values or None
+
+
+async def _read_voice_form(request: Request, max_voice_bytes: int) -> tuple[FormData, bytes]:
+    """Parse a multipart voice form and return its WAV bytes.
+
+    `Content-Length` is required so an oversized upload is rejected before the
+    body is read; the part limit bounds the file itself. Starlette spools uploads
+    to disk, so the same check is repeated on the bytes we actually read.
+    """
+    content_length = request.headers.get("content-length")
+    if content_length is None:
+        raise HTTPException(
+            status_code=411,
+            detail="Content-Length is required for voice uploads",
+        )
+    try:
+        body_bytes = int(content_length)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+    if body_bytes < 0 or body_bytes > max_voice_bytes + VOICE_FORM_OVERHEAD_BYTES:
+        raise HTTPException(status_code=413, detail="Reference WAV is too large")
+    try:
+        form = await request.form(
+            max_files=1,
+            max_fields=16,
+            max_part_size=max_voice_bytes,
+        )
+    except (MultiPartException, StarletteHTTPException) as exc:
+        raise HTTPException(status_code=413, detail="Reference WAV is too large") from exc
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        raise HTTPException(status_code=400, detail="Provide a reference WAV file")
+    wav_bytes = await upload.read(max_voice_bytes + 1)
+    await upload.close()
+    if len(wav_bytes) > max_voice_bytes:
+        raise HTTPException(status_code=413, detail="Reference WAV is too large")
+    return form, wav_bytes
 
 
 async def _resolve_job_source_text(form: FormData, *, max_source_bytes: int) -> tuple[str, str]:
@@ -282,13 +326,23 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         if not payload_text:
             raise HTTPException(status_code=400, detail="Provide text or a .txt upload")
         title = _read_form_text(form, "title")
-        voice = _read_form_text(form, "voice_id") or app_services.settings.runtime.default_voice_id
+        voice = _read_form_text(form, "voice_id")
+        if voice is None:
+            # The account's seeded example (usually Suzy), resolved per user:
+            # every voice is owned, so there is no global voice id to fall back
+            # to any more.
+            try:
+                voice = await app_services.voice_catalog.default_voice_id(user.user_id)
+            except VoiceUnavailableError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         selected_model = (
             _read_form_text(form, "model_id") or app_services.settings.runtime.default_model_id
         )
         _reject_unsupported_model(selected_model)
         try:
-            await app_services.voice_catalog.require_compatible(user.user_id, selected_model, voice)
+            voice_info = await app_services.voice_catalog.require_compatible(
+                user.user_id, selected_model, voice
+            )
         except VoiceNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -298,7 +352,9 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
                 source_text=payload_text,
                 source_kind=source_kind,
                 model_id=selected_model,
-                voice_id=voice,
+                # Store the resolved row id, never the seed-key alias a caller
+                # may have used (e.g. `suzy`).
+                voice_id=voice_info.id,
                 language=_read_form_text(form, "language")
                 or app_services.settings.runtime.default_language,
                 title=title,
@@ -338,7 +394,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             job = await user.jobs.get_job(job_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        init_path = app_services.media_store.init_segment_path(job_id)
+        init_path = app_services.media_store.init_segment_path(user.user_id, job_id)
         return JobManifestResponse(
             mime_type=app_services.settings.chunk_mime_type,
             init_segment_url=f"/api/jobs/{job_id}/chunks/init" if init_path.exists() else None,
@@ -377,7 +433,9 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         text = request.new_text if request.new_text is not None else chunk.text
         voice = request.new_voice_id if request.new_voice_id is not None else job.voice_id
         try:
-            await app_services.voice_catalog.require_compatible(user.user_id, job.model_id, voice)
+            voice_info = await app_services.voice_catalog.require_compatible(
+                user.user_id, job.model_id, voice
+            )
         except VoiceNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -390,7 +448,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             text=text,
             char_start=chunk.char_start,
             char_end=chunk.char_end,
-            voice_id=voice,
+            voice_id=voice_info.id,
             parent_index=chunk_index,
         )
 
@@ -441,7 +499,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         user: UserServices = Depends(user_services),
     ) -> FileResponse:
         await _require_owned(user, job_id)
-        path = app_services.media_store.init_segment_path(job_id)
+        path = app_services.media_store.init_segment_path(user.user_id, job_id)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Init segment not ready")
         return FileResponse(path, media_type=app_services.settings.chunk_mime_type)
@@ -462,7 +520,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         parameter served whichever file happened to share the index).
         """
         await _require_owned(user, job_id)
-        path = app_services.media_store.segment_path(job_id, chunk_index, v)
+        path = app_services.media_store.segment_path(user.user_id, job_id, chunk_index, v)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Chunk not ready")
         return FileResponse(path, media_type=app_services.settings.chunk_mime_type)
@@ -476,7 +534,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         user: UserServices = Depends(user_services),
     ) -> FileResponse:
         await _require_owned(user, job_id)
-        path = app_services.media_store.peaks_path(job_id, chunk_index, v)
+        path = app_services.media_store.peaks_path(user.user_id, job_id, chunk_index, v)
         if not path.exists():
             raise HTTPException(status_code=404, detail="Chunk peaks not ready")
         return FileResponse(path, media_type="application/json")
@@ -500,14 +558,18 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             raise HTTPException(status_code=409, detail="No contiguous rendered audio is ready")
         # Paths come from the store, never from the job: the media root is a
         # deployment detail and the database does not store absolute paths.
-        wav_paths = app_services.media_store.download_wav_paths(job_id, chunks)
+        wav_paths = app_services.media_store.download_wav_paths(user.user_id, job_id, chunks)
 
         export_format = DOWNLOAD_FORMATS[download_format]
 
         # Concatenating and re-encoding a whole book is seconds of ffmpeg work;
         # keep it off the event loop so the reader and live ticks stay responsive.
         export_path = await asyncio.to_thread(
-            app_services.media_store.build_export_file, job_id, wav_paths, export_format
+            app_services.media_store.build_export_file,
+            user.user_id,
+            job_id,
+            wav_paths,
+            export_format,
         )
         is_full_export = (
             job.status == JobStatus.COMPLETED and len(chunks) == job.total_chunks_emitted
@@ -613,11 +675,11 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         """
         try:
             current = await user.jobs.get_job(job_id)
-            await app_services.voice_catalog.require_compatible(
+            voice_info = await app_services.voice_catalog.require_compatible(
                 user.user_id, current.model_id, request.voice_id
             )
             job = await user.jobs.set_voice(
-                job_id, request.voice_id, rerender_written=request.rerender_written
+                job_id, voice_info.id, rerender_written=request.rerender_written
             )
         except (KeyError, VoiceNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -637,7 +699,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         user: UserServices = Depends(user_services),
     ) -> None:
         await user.jobs.delete_job(job_id)
-        app_services.media_store.remove_job(job_id)
+        app_services.media_store.remove_job(user.user_id, job_id)
         # The scheduler caches canonical source text per job; a deleted job must
         # not leave its text behind.
         app_services.scheduler.forget_source(job_id)
@@ -656,9 +718,21 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
                 precision=model.precision,
                 warnings=list(model.warnings),
                 is_default=model.is_default,
+                supports_voice_cloning=model.supports_voice_cloning,
             )
             for model in public_models()
         ]
+
+    def voice_response(info) -> VoiceResponse:
+        return VoiceResponse(
+            id=info.id,
+            display_name=info.display_name,
+            description=info.description,
+            reference_text=info.reference_text,
+            compatible_model_ids=list(info.compatible_model_ids),
+            reference_audio_seconds=info.reference_audio_seconds,
+            created_at=to_iso(info.created_at) if info.created_at is not None else None,
+        )
 
     @router.get("/voices", response_model=list[VoiceResponse])
     async def list_voices(
@@ -666,18 +740,7 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         user: UserServices = Depends(user_services),
     ) -> list[VoiceResponse]:
         voices = await app_services.voice_catalog.list_for_user(user.user_id)
-        return [
-            VoiceResponse(
-                id=voice.id,
-                display_name=voice.display_name,
-                description=voice.description,
-                kind=voice.kind,
-                compatible_model_ids=list(voice.compatible_model_ids),
-                reference_audio_seconds=voice.reference_audio_seconds,
-                created_at=to_iso(voice.created_at) if voice.created_at is not None else None,
-            )
-            for voice in voices
-        ]
+        return [voice_response(voice) for voice in voices]
 
     @router.post("/voices", response_model=VoiceResponse, status_code=201)
     async def create_voice(
@@ -685,66 +748,40 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
     ) -> VoiceResponse:
-        content_length = request.headers.get("content-length")
-        if content_length is None:
-            raise HTTPException(
-                status_code=411,
-                detail="Content-Length is required for custom voice uploads",
-            )
-        try:
-            body_bytes = int(content_length)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
-        max_body_bytes = app_services.settings.max_voice_bytes + VOICE_FORM_OVERHEAD_BYTES
-        if body_bytes < 0 or body_bytes > max_body_bytes:
-            raise HTTPException(status_code=413, detail="Reference WAV is too large")
-        try:
-            form = await request.form(
-                max_files=1,
-                max_fields=4,
-                max_part_size=app_services.settings.max_voice_bytes,
-            )
-        except (MultiPartException, StarletteHTTPException) as exc:
-            raise HTTPException(status_code=413, detail="Reference WAV is too large") from exc
-        upload = form.get("file")
-        if not isinstance(upload, UploadFile):
-            raise HTTPException(status_code=400, detail="Provide a reference WAV file")
-        wav_bytes = await upload.read(app_services.settings.max_voice_bytes + 1)
-        await upload.close()
-        if len(wav_bytes) > app_services.settings.max_voice_bytes:
-            raise HTTPException(status_code=413, detail="Reference WAV is too large")
+        form, wav_bytes = await _read_voice_form(request, app_services.settings.max_voice_bytes)
         try:
             voice = await user.voices.create(
                 display_name=str(form.get("display_name") or ""),
                 description=(str(form["description"]) if form.get("description") else None),
                 reference_text=str(form.get("reference_text") or ""),
                 wav_bytes=wav_bytes,
+                model_ids=_form_model_ids(form),
             )
         except VoiceValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except VoiceConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return VoiceResponse(
-            id=voice.id,
-            display_name=voice.display_name,
-            description=voice.description,
-            kind="custom",
-            compatible_model_ids=list(MODEL_BY_ID),
-            reference_audio_seconds=voice.reference_audio_seconds,
-            created_at=to_iso(voice.created_at),
-        )
+        info = await app_services.voice_catalog.require_for_user(user.user_id, voice.id)
+        return voice_response(info)
 
     @router.patch("/voices/{voice_id}", response_model=VoiceResponse)
-    async def rename_voice(
+    async def edit_voice(
         voice_id: str,
-        request: CustomVoiceUpdateRequest,
+        request: VoiceUpdateRequest,
+        app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
     ) -> VoiceResponse:
+        """Update metadata. Audio/transcript replacement is `PUT .../reference`."""
+        provided = request.model_fields_set
         try:
-            voice = await user.voices.rename(
+            voice = await user.voices.update(
                 voice_id,
-                display_name=request.display_name,
-                description=request.description,
+                display_name=request.display_name if "display_name" in provided else None,
+                # An omitted description is "unchanged"; an explicit empty one
+                # clears it (the service normalizes "" to None).
+                description=((request.description or "") if "description" in provided else None),
+                reference_text=request.reference_text if "reference_text" in provided else None,
+                model_ids=request.model_ids if "model_ids" in provided else None,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Voice not found") from exc
@@ -752,15 +789,33 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except VoiceConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return VoiceResponse(
-            id=voice.id,
-            display_name=voice.display_name,
-            description=voice.description,
-            kind="custom",
-            compatible_model_ids=list(MODEL_BY_ID),
-            reference_audio_seconds=voice.reference_audio_seconds,
-            created_at=to_iso(voice.created_at),
-        )
+        info = await app_services.voice_catalog.require_for_user(user.user_id, voice.id)
+        return voice_response(info)
+
+    @router.put("/voices/{voice_id}/reference", response_model=VoiceResponse)
+    async def replace_voice_reference(
+        voice_id: str,
+        request: Request,
+        app_services: AppServices = Depends(services),
+        user: UserServices = Depends(user_services),
+    ) -> VoiceResponse:
+        """Replace the reference WAV (and transcript, when provided)."""
+        form, wav_bytes = await _read_voice_form(request, app_services.settings.max_voice_bytes)
+        transcript = form.get("reference_text")
+        try:
+            voice = await user.voices.update(
+                voice_id,
+                reference_text=str(transcript) if transcript else None,
+                wav_bytes=wav_bytes,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Voice not found") from exc
+        except VoiceValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except VoiceConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        info = await app_services.voice_catalog.require_for_user(user.user_id, voice.id)
+        return voice_response(info)
 
     @router.delete("/voices/{voice_id}", status_code=204)
     async def delete_voice(
@@ -785,56 +840,81 @@ def build_router(get_services: Callable[[], AppServices]) -> APIRouter:
             raise HTTPException(status_code=404, detail="Voice not found") from exc
         return FileResponse(path, media_type="audio/wav", filename=f"{voice_id}.wav")
 
-    @router.get("/preferences", response_model=UserPreferencesResponse)
-    async def get_preferences(
+    async def default_voice_id(app_services: AppServices, user_id: str) -> str | None:
+        try:
+            return await app_services.voice_catalog.default_voice_id(user_id)
+        except VoiceUnavailableError:
+            return None
+
+    def settings_response(settings, default_voice: str | None) -> UserSettingsResponse:
+        return UserSettingsResponse(
+            model_id=settings.model_id,
+            voice_id=settings.voice_id,
+            default_voice_id=default_voice,
+            skip_back_seconds=settings.skip_back_seconds,
+            skip_forward_seconds=settings.skip_forward_seconds,
+            playback_rate=settings.playback_rate,
+            continuous_play=settings.continuous_play,
+            motion_mode=settings.motion_mode,
+            show_conveyor=settings.show_conveyor,
+            show_chunk_jump_buttons=settings.show_chunk_jump_buttons,
+            smart_follow=settings.smart_follow,
+            conveyor_window_size=settings.conveyor_window_size,
+        )
+
+    @router.get("/settings", response_model=UserSettingsResponse)
+    async def get_settings(
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
-    ) -> UserPreferencesResponse:
-        """The user's account preferences.
+    ) -> UserSettingsResponse:
+        """One account's settings, the reader dialog and settings page alike.
 
         `null` model/voice mean nothing has been chosen yet, so the create form
         falls back to the scheduler's affinity hint and then the app defaults.
-        The skip steps always have a value.
         """
-        preferences = await user.preferences.get()
-        return UserPreferencesResponse(
-            model_id=preferences.model_id,
-            voice_id=preferences.voice_id,
-            skip_back_seconds=preferences.skip_back_seconds,
-            skip_forward_seconds=preferences.skip_forward_seconds,
+        return settings_response(
+            await user.user_settings.get(),
+            await default_voice_id(app_services, user.user_id),
         )
 
-    @router.put("/preferences", response_model=UserPreferencesResponse)
-    async def update_preferences(
-        request: UserPreferencesUpdateRequest,
+    @router.put("/settings", response_model=UserSettingsResponse)
+    async def update_settings(
+        request: UserSettingsUpdateRequest,
         app_services: AppServices = Depends(services),
         user: UserServices = Depends(user_services),
-    ) -> UserPreferencesResponse:
+    ) -> UserSettingsResponse:
         """Store the fields that were provided.
 
-        The create form remembers the model/voice it just used; the reader
-        settings store the skip steps. Validation happens before any write, so a
-        payload with one bad field changes nothing.
+        Validation happens before any write, so a payload with one bad field
+        changes nothing.
         """
         if request.model_id is not None:
             _reject_unsupported_model(request.model_id)
-        if request.voice_id is not None:
+        voice_id = request.voice_id
+        if voice_id is not None:
             try:
-                await app_services.voice_catalog.require_for_user(user.user_id, request.voice_id)
+                voice_id = (
+                    await app_services.voice_catalog.require_for_user(user.user_id, voice_id)
+                ).id
             except VoiceNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
-        preferences = await user.preferences.update(
-            model_id=request.model_id,
-            voice_id=request.voice_id,
-            skip_back_seconds=request.skip_back_seconds,
-            skip_forward_seconds=request.skip_forward_seconds,
-        )
-        return UserPreferencesResponse(
-            model_id=preferences.model_id,
-            voice_id=preferences.voice_id,
-            skip_back_seconds=preferences.skip_back_seconds,
-            skip_forward_seconds=preferences.skip_forward_seconds,
-        )
+        try:
+            settings = await user.user_settings.update(
+                model_id=request.model_id,
+                voice_id=voice_id,
+                skip_back_seconds=request.skip_back_seconds,
+                skip_forward_seconds=request.skip_forward_seconds,
+                playback_rate=request.playback_rate,
+                continuous_play=request.continuous_play,
+                motion_mode=request.motion_mode,
+                show_conveyor=request.show_conveyor,
+                show_chunk_jump_buttons=request.show_chunk_jump_buttons,
+                smart_follow=request.smart_follow,
+                conveyor_window_size=request.conveyor_window_size,
+            )
+        except SettingsValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return settings_response(settings, await default_voice_id(app_services, user.user_id))
 
     @router.get("/status", response_model=RuntimeStatusResponse)
     async def get_runtime_status(

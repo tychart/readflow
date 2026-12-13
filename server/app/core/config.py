@@ -77,7 +77,9 @@ class Settings(BaseSettings):
     audio_cpp_url: str = "http://127.0.0.1:8083"
     audio_cpp_reference_max_bytes: int = 5 * 1024 * 1024
     audio_cpp_max_response_bytes: int = 32 * 1024 * 1024
-    max_custom_voices_per_user: int = 20
+    # Every voice is owned by one account (seeded examples included), so this is
+    # a per-account limit.
+    max_voices_per_user: int = 20
     max_voice_bytes: int = 5 * 1024 * 1024
     # Postgres connection string (psycopg3 async driver). Unset means "keep every
     # row in process memory", which is the adapter tests and `dev.sh --memory`
@@ -91,14 +93,17 @@ class Settings(BaseSettings):
         str | None, Field(validation_alias=AliasChoices("READFLOW_DATABASE_URL", "DATABASE_URL"))
     ] = None
     scheduler_autostart: bool = True
+    # The bundled example voices (Suzy/Howard) that seed a new account. They are
+    # templates, not runtime voices: each account gets an editable copy.
     voices_dir: str = "voices"
-    # Root for rendered audio, and **required**: `MediaStore` refuses to
-    # construct without it. Rendered chunks are the expensive, durable output of
-    # this app, so their location must be an explicit deployment decision (a
-    # bind mount or a named volume) rather than a guess. It used to fall back to
-    # the system temp dir, which is a tmpfs on most distributions: a reboot
-    # deleted every rendered chunk while the database still called them
-    # `WRITTEN`, and startup reconciliation re-rendered the whole library.
+    # Root for every account's durable data, and **required**: `DataRoot`
+    # refuses to construct without it. Layout is
+    # `users/<user-id>/audio/<job-id>` and `users/<user-id>/voices/<voice-id>`,
+    # so their location must be an explicit deployment decision (a bind mount or
+    # a named volume) rather than a guess. It used to fall back to the system
+    # temp dir, which is a tmpfs on most distributions: a reboot deleted every
+    # rendered chunk while the database still called them `WRITTEN`, and startup
+    # reconciliation re-rendered the whole library.
     media_dir: str | None = None
     # Budget for the scheduler's cache of canonical job source text, in
     # characters. Reading a book-sized row on every tick is pure overhead and the

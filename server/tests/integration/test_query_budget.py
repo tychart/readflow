@@ -64,7 +64,7 @@ def _count_calls(services: Harness, monkeypatch: pytest.MonkeyPatch) -> Counter[
 
     Wrapping `MemoryDatabase.transaction` rather than swapping `services.database`
     keeps the count honest for *all* services (scheduler, library, progress,
-    preferences) without rebuilding the graph.
+    settings) without rebuilding the graph.
     """
     database = services.database
     counters: Counter[str] = Counter()

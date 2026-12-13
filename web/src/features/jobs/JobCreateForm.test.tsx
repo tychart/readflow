@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { DEFAULT_MODEL_ID, FALLBACK_MODELS } from "../../lib/models";
+import { resetUserSettings, setUserSettings } from "../../state/user-settings";
 import type { Voice } from "../../types/api";
 import { JobCreateForm } from "./JobCreateForm";
 
@@ -10,7 +11,7 @@ const VOICES: Voice[] = [
     id: "suzy",
     display_name: "Suzy",
     description: null,
-    kind: "builtin",
+    reference_text: "",
     compatible_model_ids: FALLBACK_MODELS.map((model) => model.id),
     reference_audio_seconds: 12,
     created_at: null,
@@ -19,7 +20,7 @@ const VOICES: Voice[] = [
     id: "custom-1",
     display_name: "My narrator",
     description: null,
-    kind: "custom",
+    reference_text: "",
     compatible_model_ids: [DEFAULT_MODEL_ID],
     reference_audio_seconds: 8,
     created_at: "2026-12-13T00:00:00Z",
@@ -40,23 +41,12 @@ function mockApi(options: { voicesFail?: boolean } = {}) {
           options.voicesFail ? { detail: "voices unavailable" } : VOICES,
       } as Response;
     }
-    if (url.endsWith("/api/preferences")) {
-      return {
-        ok: true,
-        json: async () => ({
-          model_id: null,
-          voice_id: null,
-          skip_back_seconds: 10,
-          skip_forward_seconds: 10,
-        }),
-      } as Response;
-    }
     return { ok: true, json: async () => null } as Response;
   }) as unknown as typeof fetch;
 }
 
 beforeEach(() => {
-  localStorage.clear();
+  resetUserSettings();
   mockApi();
 });
 
@@ -78,37 +68,21 @@ test("submits the selected catalog model and voice", async () => {
   expect(formData.get("model_id")).toBe(DEFAULT_MODEL_ID);
 });
 
-test("groups built-in and account voices", async () => {
+test("lists every account voice, seeded examples included", async () => {
   render(<JobCreateForm onSubmit={vi.fn()} />);
   await screen.findByRole("option", { name: "My narrator" });
 
-  const groups = screen.getAllByRole("group");
-  expect(groups.map((group) => group.getAttribute("label"))).toEqual([
-    "Built-in",
-    "My voices",
+  const options = within(screen.getByLabelText(/^voice$/i)).getAllByRole(
+    "option",
+  );
+  expect(options.map((option) => option.textContent)).toEqual([
+    "Suzy",
+    "My narrator",
   ]);
 });
 
 test("uses the account's remembered compatible selection", async () => {
-  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.endsWith("/api/models"))
-      return { ok: true, json: async () => FALLBACK_MODELS } as Response;
-    if (url.endsWith("/api/voices"))
-      return { ok: true, json: async () => VOICES } as Response;
-    if (url.endsWith("/api/preferences")) {
-      return {
-        ok: true,
-        json: async () => ({
-          model_id: DEFAULT_MODEL_ID,
-          voice_id: "custom-1",
-          skip_back_seconds: 10,
-          skip_forward_seconds: 10,
-        }),
-      } as Response;
-    }
-    return { ok: true, json: async () => null } as Response;
-  }) as unknown as typeof fetch;
+  setUserSettings({ modelId: DEFAULT_MODEL_ID, voiceId: "custom-1" });
 
   render(<JobCreateForm onSubmit={vi.fn()} />);
 

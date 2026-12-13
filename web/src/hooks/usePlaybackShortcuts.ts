@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { DEFAULT_SKIP_STEPS, type SkipSteps } from "../state/skip-steps";
+import { DEFAULT_SKIP_STEPS, type SkipSteps } from "../state/user-settings";
 
 export type { SkipSteps };
 

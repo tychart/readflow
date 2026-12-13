@@ -18,7 +18,7 @@ from app.synthesis.provider import (
     generation_budget,
     validate_wav_bytes,
 )
-from app.voices.registry import VoicePrompt
+from app.voices.prompt import VoicePrompt
 
 
 def wav_bytes(seconds: float = 0.1, sample_rate: int = 24_000) -> bytes:

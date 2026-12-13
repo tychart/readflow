@@ -17,7 +17,7 @@ from app.chunking.estimate import estimated_speech_seconds
 from app.jobs.models import ChunkRecord
 from app.synthesis.catalog import require_model
 from app.telemetry.memory import MemoryStats, system_memory_stats
-from app.voices.registry import VoicePrompt
+from app.voices.prompt import VoicePrompt
 
 logger = logging.getLogger(__name__)
 

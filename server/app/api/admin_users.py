@@ -69,6 +69,12 @@ def build_admin_users_router() -> APIRouter:
             )
         except (AuthError, PasswordError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # A new account gets the bundled example voices exactly once. A failed
+        # seed is logged, not fatal: the account exists and startup backfills it.
+        try:
+            await app_services.voice_seeder.ensure_for_user(user)
+        except Exception:
+            logger.exception("Could not seed example voices for a new account")
         return user_response(user)
 
     @router.patch("/users/{user_id}", response_model=UserResponse)

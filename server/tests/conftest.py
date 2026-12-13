@@ -31,6 +31,9 @@ from app.core.user_services import UserServices, build_user_services
 class Harness:
     """Test-only facade over the two service scopes."""
 
+    # Seeded example voices by seed key (`suzy`/`howard`) -> generated row id.
+    voice_ids: dict[str, str]
+
     def __init__(self, app_services: AppServices, user: UserServices) -> None:
         self._app = app_services
         self._user = user
@@ -49,8 +52,8 @@ class Harness:
         return self._user.progress
 
     @property
-    def preferences(self):
-        return self._user.preferences
+    def user_settings(self):
+        return self._user.user_settings
 
     @property
     def user(self):
@@ -124,4 +127,10 @@ async def services(client, app_services) -> AsyncIterator[Harness]:
     async with app_services.database.transaction() as uow:
         user = await uow.users.get_by_username(DEFAULT_USER_USERNAME)
     assert user is not None
-    yield Harness(app_services, build_user_services(app_services, user))
+    harness = Harness(app_services, build_user_services(app_services, user))
+    # Seeded example voices are owned rows with generated ids, so tests that
+    # need Suzy/Howard use these instead of the seed-key aliases.
+    async with app_services.database.transaction() as uow:
+        voices = await uow.voices.list(user.id)
+    harness.voice_ids = {voice.seed_key: voice.id for voice in voices if voice.seed_key is not None}
+    yield harness

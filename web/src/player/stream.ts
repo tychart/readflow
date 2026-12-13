@@ -5,7 +5,7 @@ import {
 } from "../features/reader/reader-model";
 import { api } from "../lib/api";
 import { getPlaybackBuffer } from "../state/playback-buffer";
-import { getReaderSettings } from "../state/reader-settings";
+import { getReaderSettings } from "../state/user-settings";
 import type { Chunk, JobManifest } from "../types/api";
 import { usePlayerStore } from "./player-store";
 import { chapterByJobId, type PlaylistChapter } from "./playlist";

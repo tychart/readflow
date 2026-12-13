@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { DEFAULT_SKIP_STEPS } from "../state/skip-steps";
+import { DEFAULT_SKIP_STEPS } from "../state/user-settings";
 import {
   COARSE_SKIP_SECONDS,
   FINE_SKIP_SECONDS,

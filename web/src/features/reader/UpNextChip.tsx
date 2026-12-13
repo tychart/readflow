@@ -1,4 +1,4 @@
-import { setReaderSettings } from "../../state/reader-settings";
+import { saveUserSettings } from "../../state/user-settings";
 
 interface UpNextChipProps {
   nextTitle: string | null;
@@ -33,7 +33,9 @@ export function UpNextChip({ nextTitle, continuousPlay }: UpNextChipProps) {
         className={`shrink-0 rounded px-1 font-semibold transition hover:bg-[var(--surface)] ${
           continuousPlay ? "text-[var(--amber)]" : "text-[var(--ink-secondary)]"
         }`}
-        onClick={() => setReaderSettings({ continuousPlay: !continuousPlay })}
+        onClick={() =>
+          void saveUserSettings({ continuousPlay: !continuousPlay })
+        }
         title={
           continuousPlay
             ? "Continuous play is on: the next job starts automatically"

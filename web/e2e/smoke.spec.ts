@@ -335,18 +335,18 @@ test.beforeEach(async ({ page }) => {
           id: "suzy",
           display_name: "Suzy",
           description: null,
-          kind: "builtin",
+          reference_text: "Reference text.",
           compatible_model_ids: ["qwen3_tts_0_6b_base_q8_0"],
-          reference_audio_seconds: null,
+          reference_audio_seconds: 31,
           created_at: null,
         },
         {
           id: "howard",
           display_name: "Howard",
           description: null,
-          kind: "builtin",
+          reference_text: "Reference text.",
           compatible_model_ids: ["qwen3_tts_0_6b_base_q8_0"],
-          reference_audio_seconds: null,
+          reference_audio_seconds: 27,
           created_at: null,
         },
       ],
@@ -365,19 +365,26 @@ test.beforeEach(async ({ page }) => {
     });
   });
 
-  // Remembered create-job defaults, stateful like the real endpoint.
-  const preferences: Record<string, string | null> = {
+  // Account settings, stateful like the real endpoint.
+  const settings: Record<string, unknown> = {
     model_id: null,
     voice_id: null,
+    default_voice_id: "suzy",
+    skip_back_seconds: 10,
+    skip_forward_seconds: 10,
+    playback_rate: 1,
+    continuous_play: true,
+    motion_mode: "auto",
+    show_conveyor: true,
+    show_chunk_jump_buttons: true,
+    smart_follow: false,
+    conveyor_window_size: "auto",
   };
-  await page.route("**/api/preferences", async (route) => {
+  await page.route("**/api/settings", async (route) => {
     if (route.request().method() === "PUT") {
-      Object.assign(
-        preferences,
-        JSON.parse(route.request().postData() ?? "{}"),
-      );
+      Object.assign(settings, JSON.parse(route.request().postData() ?? "{}"));
     }
-    await route.fulfill({ json: preferences });
+    await route.fulfill({ json: settings });
   });
 
   await page.route("**/api/admin/state", async (route) => {
@@ -1910,7 +1917,7 @@ test("the trash entry stays in view in the sidebar inside a folder", async ({
   await page.goto("/library/books");
 
   const trash = page
-    .getByRole("navigation", { name: "Folders" })
+    .getByRole("navigation", { name: "Navigation" })
     .getByRole("button", { name: /^Trash/ });
   await expect(trash).toBeVisible();
   // Inside the first viewport without scrolling. `mt-auto` used to place it at
@@ -1972,7 +1979,7 @@ test("the trash select-all control selects and purges every entry", async ({
 
   // The trash reuses the library frame, with Trash as the current top-level
   // entry and the folder tree still there.
-  const tree = page.getByRole("navigation", { name: "Folders" });
+  const tree = page.getByRole("navigation", { name: "Navigation" });
   await expect(tree.getByRole("button", { name: /^Trash/ })).toHaveAttribute(
     "aria-current",
     "page",
@@ -2092,4 +2099,49 @@ test("continuous play off stops at the end of the job", async ({ page }) => {
   // this was the last one.
   await expect(card).toContainText("Up next: Second book");
   await expect(card.getByRole("button", { name: "Play next" })).toBeVisible();
+});
+
+test("settings pages live in the sidebar and share the reader's controls", async ({
+  page,
+}) => {
+  await page.goto("/settings/playback");
+
+  const nav = page.getByRole("navigation", { name: "Navigation" });
+  await expect(nav.getByRole("button", { name: "Settings" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(nav.getByRole("button", { name: "Playback" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  // The folder tree belongs to the library routes, not to a settings form.
+  await expect(
+    nav.getByRole("button", { name: "Library", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Job playback" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Continuous play")).toBeVisible();
+
+  const sent: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/settings") && request.method() === "PUT") {
+      sent.push(request.postDataJSON());
+    }
+  });
+  await page.getByLabel("Continuous play").click();
+  await expect.poll(() => sent.length).toBeGreaterThan(0);
+  expect(sent[0]).toMatchObject({ continuous_play: false });
+
+  await nav.getByRole("button", { name: "Voices" }).click();
+  await expect(page).toHaveURL(/\/settings\/voices$/);
+  await expect(nav.getByRole("button", { name: "Voices" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Voices", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Reference audio for Suzy")).toBeVisible();
 });

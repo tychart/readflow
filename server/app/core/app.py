@@ -77,13 +77,20 @@ def create_app() -> FastAPI:
         # The media root's census, before anything is reconciled: a process
         # looking at the wrong (or empty) volume says so here, in one line,
         # instead of quietly deciding that the library lost its audio.
-        media_jobs, media_segments = services.media_store.census()
+        media_users, media_jobs, media_segments = services.media_store.census()
         logger.info(
-            "Media root %s: %d job(s), %d media segment(s)",
+            "Data root %s: %d user(s), %d job(s), %d media segment(s)",
             settings.media_dir,
+            media_users,
             media_jobs,
             media_segments,
         )
+        # Give an account its bundled example voices exactly once. This is a
+        # backfill for accounts created before the feature (or an interrupted
+        # seed); a deleted example is never recreated.
+        seeded_voices = await services.voice_seeder.ensure_all_users()
+        if seeded_voices:
+            logger.info("Seeded %d example voice(s) for accounts new to voices", seeded_voices)
         recovery = await services.scheduler_jobs.recover_after_restart(
             services.media_store.chunk_files_exist,
             allow_mass_loss=settings.recovery_allow_mass_loss,

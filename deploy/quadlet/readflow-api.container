@@ -16,16 +16,16 @@ Network=readflow.network
 EnvironmentFile=%h/.config/readflow/readflow.env
 Environment=READFLOW_TTS_PROVIDER=audio_cpp
 Environment=READFLOW_AUDIO_CPP_URL=http://readflow-audio-cpp:8080
-Environment=READFLOW_MEDIA_DIR=/rendered-audio
+Environment=READFLOW_MEDIA_DIR=/data
 Environment=READFLOW_COOKIE_SECURE=auto
 # DATABASE_URL comes from readflow.env, e.g.
 #   DATABASE_URL=postgresql+psycopg://readflow:<password>@readflow-pg:5432/readflow
 #
 # Rendered audio outlives the container.
-# `/rendered-audio` is a dedicated mount point, not a subdirectory of the app:
+# `/data` is a dedicated mount point, not a subdirectory of the app:
 # rendered audio is data, and the image only owns the directory so a fresh
 # volume inherits its ownership for the container's own UID.
-Volume=readflow-media:/rendered-audio
+Volume=readflow-data:/data
 # Loopback only; `readflow-web` is the public entry point.
 PublishPort=127.0.0.1:8000:8000
 # The image runs `alembic upgrade head` here (server/docker-entrypoint.sh), so a

@@ -20,6 +20,11 @@ class ModelDefinition:
     description: str
     warnings: tuple[str, ...] = ()
     is_default: bool = False
+    # Whether this package can be conditioned on a reference WAV + transcript.
+    # Every current Qwen3-TTS Base package can; the flag exists so a future
+    # non-cloning package is rejected by the voice assignment logic instead of
+    # failing at synthesis time.
+    supports_voice_cloning: bool = True
 
 
 MODEL_DEFINITIONS: tuple[ModelDefinition, ...] = (
@@ -78,3 +83,10 @@ def require_model(model_id: str) -> ModelDefinition:
 
 def public_models() -> tuple[ModelDefinition, ...]:
     return MODEL_DEFINITIONS
+
+
+def capable_model_ids() -> tuple[str, ...]:
+    """Ids of the packages that accept a reference voice."""
+    return tuple(
+        definition.id for definition in MODEL_DEFINITIONS if definition.supports_voice_cloning
+    )

@@ -27,9 +27,9 @@ from app.db import memory, protocols
 from app.jobs.manager import JobManager
 from app.library.progress_service import ProgressService
 from app.library.service import LibraryService
-from app.users.preferences import UserPreferencesService
+from app.users.settings import UserSettingsService
 
-SERVICES = (JobManager, LibraryService, ProgressService, UserPreferencesService)
+SERVICES = (JobManager, LibraryService, ProgressService, UserSettingsService)
 
 # Trivial accessors that do no I/O and have nothing to await. Everything else
 # must be a coroutine: a sync dependency would run in a threadpool and cannot

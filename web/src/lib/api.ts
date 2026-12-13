@@ -13,7 +13,7 @@ import type {
   ProgressUpdateResponse,
   RuntimeStatus,
   TrashEntry,
-  UserPreferences,
+  UserSettings,
   Voice,
 } from "../types/api";
 import type {
@@ -429,7 +429,7 @@ export const api = {
   /** Lists installed, user-selectable synthesis models. */
   listModels: () => request<ModelDefinition[]>(apiPath("/models")),
 
-  /** Lists built-in voices and the current account's custom voices. */
+  /** Lists the current account's voices (seeded examples included). */
   listVoices: () => request<Voice[]>(apiPath("/voices")),
 
   createVoice: (payload: {
@@ -437,46 +437,67 @@ export const api = {
     description?: string;
     referenceText: string;
     file: File;
+    modelIds?: string[];
   }) => {
     const form = new FormData();
     form.set("display_name", payload.displayName);
     if (payload.description) form.set("description", payload.description);
     form.set("reference_text", payload.referenceText);
     form.set("file", payload.file);
+    for (const modelId of payload.modelIds ?? []) {
+      form.append("model_ids", modelId);
+    }
     return request<Voice>(apiPath("/voices"), {
       method: "POST",
       body: form,
     });
   },
 
-  renameVoice: (
+  /** Metadata only; use `replaceVoiceReference` to swap the audio. */
+  updateVoice: (
     voiceId: string,
-    payload: { display_name: string; description: string | null },
+    payload: {
+      display_name?: string;
+      description?: string;
+      reference_text?: string;
+      model_ids?: string[];
+    },
   ) =>
     request<Voice>(apiPath(`/voices/${voiceId}`), {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
 
+  /** Replace a voice's reference WAV (and optionally its transcript). */
+  replaceVoiceReference: (
+    voiceId: string,
+    payload: { file: File; referenceText?: string },
+  ) => {
+    const form = new FormData();
+    form.set("file", payload.file);
+    if (payload.referenceText)
+      form.set("reference_text", payload.referenceText);
+    return request<Voice>(apiPath(`/voices/${voiceId}/reference`), {
+      method: "PUT",
+      body: form,
+    });
+  },
+
   deleteVoice: (voiceId: string) =>
     request<void>(apiPath(`/voices/${voiceId}`), { method: "DELETE" }),
 
-  /**
-   * The model/voice this user picked last time, so a new job can start there
-   * instead of at the global default. Null fields mean "never chosen".
-   */
-  getPreferences: () => request<UserPreferences>(apiPath("/preferences")),
+  /** Relative URL for previewing a voice's reference audio. */
+  voiceReferencePath: (voiceId: string) =>
+    apiPath(`/voices/${encodeURIComponent(voiceId)}/reference`),
+
+  /** One account's settings (reader dialog and settings page alike). */
+  getSettings: () => request<UserSettings>(apiPath("/settings")),
 
   /** Partial update: only the provided fields change. */
-  updatePreferences: (preferences: {
-    model_id?: string;
-    voice_id?: string;
-    skip_back_seconds?: number;
-    skip_forward_seconds?: number;
-  }) =>
-    request<UserPreferences>(apiPath("/preferences"), {
+  updateSettings: (settings: Partial<UserSettings>) =>
+    request<UserSettings>(apiPath("/settings"), {
       method: "PUT",
-      body: JSON.stringify(preferences),
+      body: JSON.stringify(settings),
     }),
 
   /**

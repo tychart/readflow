@@ -2,11 +2,10 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
-  DEFAULT_READER_SETTINGS,
-  invalidateReaderSettingsCache,
-  resetReaderSettings,
-  setReaderSettings,
-} from "../state/reader-settings";
+  DEFAULT_USER_SETTINGS,
+  resetUserSettings,
+  setUserSettings,
+} from "../state/user-settings";
 import {
   usePrefersReducedMotion,
   useReaderMotion,
@@ -59,9 +58,7 @@ function SettingsProbe() {
 }
 
 beforeEach(() => {
-  localStorage.clear();
-  invalidateReaderSettingsCache();
-  resetReaderSettings();
+  resetUserSettings();
   stubMatchMedia(() => false);
 });
 
@@ -75,10 +72,10 @@ describe("useReaderSettings", () => {
     render(<SettingsProbe />);
     expect(screen.getByTestId("jump")).toHaveTextContent("true");
 
-    act(() => setReaderSettings({ showChunkJumpButtons: false }));
+    act(() => setUserSettings({ showChunkJumpButtons: false }));
 
     expect(screen.getByTestId("jump")).toHaveTextContent("false");
-    expect(DEFAULT_READER_SETTINGS.showChunkJumpButtons).toBe(true);
+    expect(DEFAULT_USER_SETTINGS.showChunkJumpButtons).toBe(true);
   });
 });
 
@@ -111,7 +108,7 @@ describe("useReaderMotion", () => {
     stubMatchMedia((query) => query === REDUCED);
     render(<SettingsProbe />);
 
-    act(() => setReaderSettings({ motionMode: "always" }));
+    act(() => setUserSettings({ motionMode: "always" }));
     expect(screen.getByTestId("motion")).toHaveTextContent("animated");
   });
 
@@ -120,7 +117,7 @@ describe("useReaderMotion", () => {
     render(<SettingsProbe />);
     expect(screen.getByTestId("motion")).toHaveTextContent("animated");
 
-    act(() => setReaderSettings({ motionMode: "reduced" }));
+    act(() => setUserSettings({ motionMode: "reduced" }));
     expect(screen.getByTestId("motion")).toHaveTextContent("reduced");
   });
 });

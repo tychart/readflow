@@ -1,12 +1,15 @@
-import { useSyncExternalStore } from "react";
+import { useMemo } from "react";
+import type { SkipSteps } from "../state/user-settings";
+import { useUserSettings } from "./useUserSettings";
 
-import {
-  getSkipSteps,
-  type SkipSteps,
-  subscribeSkipSteps,
-} from "../state/skip-steps";
-
-/** The account's skip steps, kept in step with `PUT /api/preferences`. */
+/** How far the skip controls move, from the account's settings. */
 export function useSkipSteps(): SkipSteps {
-  return useSyncExternalStore(subscribeSkipSteps, getSkipSteps, getSkipSteps);
+  const { skipBackSeconds, skipForwardSeconds } = useUserSettings();
+  return useMemo(
+    () => ({
+      backSeconds: skipBackSeconds,
+      forwardSeconds: skipForwardSeconds,
+    }),
+    [skipBackSeconds, skipForwardSeconds],
+  );
 }

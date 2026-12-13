@@ -18,7 +18,7 @@ idle model unloading. The browser never talks to audio.cpp directly.
   - 0.6B BF16
   - 1.7B Q8_0
   - 1.7B BF16
-- Built-in voices plus private, account-owned custom voices
+- Bundled example voices and private, account-owned reference voices
 - Chunk-level durable audio, retries, reprocessing, and take selection
 - Browser-native streaming through fragmented MP4, MediaSource, and a bounded
   playback window
@@ -180,29 +180,36 @@ chunk boundary.
 
 ## Voices
 
-Built-in voices are discovered from:
+A voice is a reference recording plus its exact transcript. Every voice is
+owned by one account, including the bundled examples:
 
 ```text
-server/voices/<voice-id>/
-  ref.wav
-  ref.txt
-  meta.json
+<READFLOW_MEDIA_DIR>/users/<user-id>/voices/<voice-id>/
+  ref.wav        reference audio (mono 24 kHz PCM recommended)
+  ref.txt        the exact transcript
+  meta.json      description and model assignment (a mirror of the database)
 ```
 
-The repository includes `suzy` and `howard`.
+The repository ships the `suzy` and `howard` example folders under
+`server/voices/`. They are **templates**: each account receives its own copy
+exactly once (at account creation, or at startup for accounts that predate the
+feature), and that copy can be edited, re-recorded or deleted like any other
+voice. It is never recreated after deletion.
 
-Authenticated users can also create private custom voices from a WAV reference
-and exact transcript. Custom voices:
+Voices are managed at **Settings → Voices**: record with the microphone or
+upload audio, type the exact transcript, and choose which models the voice may
+be used with. The client re-encodes recordings/uploads to mono PCM WAV, so the
+server only validates one format. Reference audio is validated for size, PCM
+WAV structure, and a 3–60 second duration (about 30 seconds is recommended for
+the Qwen3-TTS models). The server enforces the model assignment when a job is
+created or its voice is changed. Source text, transcripts, and reference audio
+are never included in inference error logs.
 
-- are owned by one account and never appear to other accounts;
-- are stored outside the database as atomic account/voice-derived WAV files;
-- have database metadata and model compatibility;
-- can be renamed or deleted when no job references them;
-- are resolved by the worker in the owning account's scope.
-
-Reference audio is validated for size, PCM WAV structure, and a 3–60 second
-duration. Source text, transcripts, and reference audio are never included in
-inference error logs.
+Account settings (remembered model/voice, skip steps, playback speed,
+continuous play and the reader display preferences) live on the account and are
+edited at **Settings → Playback**; the reader's settings dialog is the same
+controls. The streaming buffer window stays device-local because it depends on
+the device's memory.
 
 ## Scheduling and Failure Semantics
 
@@ -223,13 +230,18 @@ inference error logs.
 
 ## Durable Storage
 
-Postgres stores accounts, sessions, jobs, chunks, folders, progress, preferences,
-and custom-voice metadata. Rendered media and custom voice references live under
-`READFLOW_MEDIA_DIR`, which is mandatory.
+Postgres stores accounts, sessions, jobs, chunks, folders, progress, settings,
+and voice metadata. Rendered audio and reference voices live under
+`READFLOW_MEDIA_DIR`, which is mandatory:
 
-Chunk files are derived from `(job ID, chunk index, version)`, written through an
-fsynced temporary file and atomic rename, and retained until the user purges the
-job. A startup census and fail-closed mass-loss guard prevent a mis-mounted media
+```text
+<READFLOW_MEDIA_DIR>/users/<user-id>/audio/<job-id>/chunks/...
+<READFLOW_MEDIA_DIR>/users/<user-id>/voices/<voice-id>/...
+```
+
+Chunk files are derived from `(user id, job ID, chunk index, version)`, written
+through an fsynced temporary file and atomic rename, and retained until the user
+purges the job. A startup census and fail-closed mass-loss guard prevent a mis-mounted media
 root from requeueing an entire library.
 
 Backups:
@@ -308,14 +320,16 @@ Authenticated application APIs:
 - `GET /api/models`
 - `GET|POST /api/voices`
 - `PATCH|DELETE /api/voices/{voice_id}`
+- `PUT /api/voices/{voice_id}/reference`
 - `GET /api/voices/{voice_id}/reference`
+- `GET|PUT /api/settings`
 - `POST /api/jobs`
 - `GET /api/jobs/{job_id}`
 - `GET /api/jobs/{job_id}/manifest`
 - `GET /api/jobs/{job_id}/chunks/init`
 - `GET /api/jobs/{job_id}/chunks/{index}`
 - `GET /api/jobs/{job_id}/download`
-- library, folder, trash, progress, preferences, and playback endpoints
+- library, folder, trash, progress, and playback endpoints
 - `WS /api/ws`
 
 Admin APIs expose users, queue inspection, scheduler/runtime state, safe runtime
@@ -326,7 +340,7 @@ audio.cpp.
 ## Repository Layout
 
 ```text
-server/                 FastAPI application, migrations, tests, built-in voices
+server/                 FastAPI application, migrations, tests, voice templates
 web/                    React/TypeScript/Vite PWA and Playwright tests
 deploy/audio-cpp/       package lock and idempotent model installer
 deploy/quadlet/         rootless Podman systemd units

@@ -12,6 +12,7 @@ from app.db.memory import MemoryDatabase
 from app.db.postgres import PostgresDatabase
 from app.db.protocols import Database
 from app.jobs.manager import JobManager
+from app.media.data_root import DataRoot
 from app.media.store import MediaStore
 from app.scheduler.service import SchedulerService
 from app.scheduler.source_cache import SourceTextCache
@@ -20,8 +21,9 @@ from app.synthesis.provider import AudioCppProvider, FakeSynthesisProvider, Synt
 from app.synthesis.worker import SynthesisWorker
 from app.telemetry.service import TelemetryService
 from app.voices.catalog import VoiceCatalog
-from app.voices.registry import VoiceRegistry
+from app.voices.seeding import VoiceSeeder
 from app.voices.store import VoiceStore
+from app.voices.templates import VoiceTemplates
 
 
 @dataclass(slots=True)
@@ -45,8 +47,9 @@ class AppServices:
     planner: ChunkPlanner
     media_store: MediaStore
     telemetry: TelemetryService
-    voice_registry: VoiceRegistry
+    voice_templates: VoiceTemplates
     voice_catalog: VoiceCatalog
+    voice_seeder: VoiceSeeder
     voice_store: VoiceStore
     provider: SynthesisProvider
     model_manager: ModelManager
@@ -82,12 +85,18 @@ async def build_services(
         ),
     )
     planner = ChunkPlanner(settings.runtime)
-    media_store = MediaStore(settings)
+    # One data root for every durable byte: rendered audio and reference voices
+    # both live under `users/<user-id>/`.
+    data_root = DataRoot(settings)
+    media_store = MediaStore(settings, data_root=data_root)
     telemetry = TelemetryService(settings.runtime.recent_events_limit)
-    voice_registry = VoiceRegistry(settings, base_dir)
-    voice_registry.get_voice(settings.runtime.default_voice_id)
-    voice_store = VoiceStore(settings)
-    voice_catalog = VoiceCatalog(voice_registry, database, voice_store)
+    voice_templates = VoiceTemplates(settings, base_dir)
+    # A typo'd default voice would otherwise only surface when some account's
+    # first job is created.
+    voice_templates.get_template(settings.runtime.default_voice_id)
+    voice_store = VoiceStore(settings, data_root=data_root)
+    voice_catalog = VoiceCatalog(database, voice_store, settings)
+    voice_seeder = VoiceSeeder(database, voice_store, voice_templates)
     provider: SynthesisProvider
     if settings.tts_provider == "fake":
         provider = FakeSynthesisProvider()
@@ -130,8 +139,9 @@ async def build_services(
         planner=planner,
         media_store=media_store,
         telemetry=telemetry,
-        voice_registry=voice_registry,
+        voice_templates=voice_templates,
         voice_catalog=voice_catalog,
+        voice_seeder=voice_seeder,
         voice_store=voice_store,
         provider=provider,
         model_manager=model_manager,

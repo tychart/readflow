@@ -53,6 +53,54 @@ users = sa.Table(
         nullable=False,
         server_default=sa.text("10"),
     ),
+    # Reader / playback preferences. Account-level so the same listener gets the
+    # same transport on every browser; the streaming buffer window stays
+    # device-local because it depends on the device's memory.
+    sa.Column(
+        "playback_rate",
+        sa.Float(53),
+        nullable=False,
+        server_default=sa.text("1.0"),
+    ),
+    sa.Column(
+        "continuous_play",
+        sa.Boolean,
+        nullable=False,
+        server_default=sa.true(),
+    ),
+    sa.Column(
+        "motion_mode",
+        sa.Text,
+        nullable=False,
+        server_default=sa.text("'auto'"),
+    ),
+    sa.Column(
+        "show_conveyor",
+        sa.Boolean,
+        nullable=False,
+        server_default=sa.true(),
+    ),
+    sa.Column(
+        "show_chunk_jump_buttons",
+        sa.Boolean,
+        nullable=False,
+        server_default=sa.true(),
+    ),
+    sa.Column(
+        "smart_follow",
+        sa.Boolean,
+        nullable=False,
+        server_default=sa.false(),
+    ),
+    sa.Column(
+        "conveyor_window_size",
+        sa.Text,
+        nullable=False,
+        server_default=sa.text("'auto'"),
+    ),
+    # NULL until the example voices have been copied into this account exactly
+    # once. Re-seeding must not recreate a voice the user deleted on purpose.
+    sa.Column("voices_seeded_at", TIMESTAMP, nullable=True),
 )
 
 sessions = sa.Table(
@@ -73,8 +121,8 @@ sessions = sa.Table(
 )
 sa.Index("sessions_user_id_idx", sessions.c.user_id)
 
-custom_voices = sa.Table(
-    "custom_voices",
+voices = sa.Table(
+    "voices",
     metadata,
     sa.Column("id", sa.Text, primary_key=True),
     sa.Column(
@@ -88,15 +136,28 @@ custom_voices = sa.Table(
     sa.Column("reference_text", sa.Text, nullable=False),
     sa.Column("reference_audio_bytes", sa.Integer, nullable=False),
     sa.Column("reference_audio_seconds", sa.Float(53), nullable=False),
+    # Models this voice may be used with. JSONB list of stable model ids.
+    sa.Column(
+        "model_ids",
+        postgresql.JSONB,
+        nullable=False,
+        server_default=sa.text("'[]'::jsonb"),
+    ),
+    # The template a seeded voice was copied from, or NULL for a user-created
+    # voice. Only used to make seeding idempotent.
+    sa.Column("seed_key", sa.Text, nullable=True),
     sa.Column("created_at", TIMESTAMP, nullable=False),
     sa.Column("updated_at", TIMESTAMP, nullable=False),
 )
 sa.Index(
-    "custom_voices_user_name_idx",
-    custom_voices.c.user_id,
-    sa.func.lower(custom_voices.c.display_name),
+    "voices_user_name_idx",
+    voices.c.user_id,
+    sa.func.lower(voices.c.display_name),
     unique=True,
 )
+# One copy per template per account. Postgres treats NULLs as distinct, so
+# user-created voices (seed_key NULL) do not collide with each other.
+sa.Index("voices_user_seed_idx", voices.c.user_id, voices.c.seed_key, unique=True)
 
 folders = sa.Table(
     "folders",

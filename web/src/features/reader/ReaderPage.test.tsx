@@ -12,14 +12,13 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { afterEach, vi } from "vitest";
 import { PlayerProvider } from "../../player/PlayerProvider";
 import { resetPlayerStore, usePlayerStore } from "../../player/player-store";
-import {
-  getReaderSettings,
-  invalidateReaderSettingsCache,
-  resetReaderSettings,
-  setReaderSettings,
-} from "../../state/reader-settings";
 import { getReaderTitle, setReaderTitle } from "../../state/reader-title";
 import { useAppStore } from "../../state/store";
+import {
+  getReaderSettings,
+  resetUserSettings,
+  setUserSettings,
+} from "../../state/user-settings";
 import type { Chunk, JobDetail, JobStatus } from "../../types/api";
 import { ReaderPage } from "./ReaderPage";
 
@@ -183,7 +182,7 @@ function seedStore(
         id: "suzy",
         display_name: "Suzy",
         description: null,
-        kind: "builtin",
+        reference_text: "",
         compatible_model_ids: ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"],
         reference_audio_seconds: null,
         created_at: null,
@@ -192,7 +191,7 @@ function seedStore(
         id: "howard",
         display_name: "Howard",
         description: null,
-        kind: "builtin",
+        reference_text: "",
         compatible_model_ids: ["Qwen/Qwen3-TTS-12Hz-0.6B-Base"],
         reference_audio_seconds: null,
         created_at: null,
@@ -212,8 +211,8 @@ function seedStore(
 beforeEach(() => {
   // Reader preferences persist to localStorage, so a test that flips a toggle
   // would otherwise leak that layout into every later test in the file.
-  resetReaderSettings();
-  invalidateReaderSettingsCache();
+  resetUserSettings();
+  resetUserSettings();
   setReaderTitle(null);
   // jsdom does not implement scrolling; the reader scrolls to the top per job.
   vi.stubGlobal("scrollTo", vi.fn());
@@ -2551,7 +2550,7 @@ describe("playback speed control", () => {
   });
 
   test("adopts the remembered speed when the reader opens", async () => {
-    setReaderSettings({ playbackRate: 1.75 });
+    setUserSettings({ playbackRate: 1.75 });
 
     await openSettings();
 

@@ -36,12 +36,12 @@ import {
   seekToJobSeconds,
   skipPlaybackBy,
 } from "../../player/transport";
-import {
-  resetReaderSettings,
-  setReaderSettings,
-} from "../../state/reader-settings";
 import { setReaderTitle } from "../../state/reader-title";
 import { useAppStore } from "../../state/store";
+import {
+  resetUserSettingsOnServer,
+  saveUserSettings,
+} from "../../state/user-settings";
 import type {
   Chunk,
   DownloadFormatName,
@@ -1032,7 +1032,9 @@ export function ReaderPage() {
 
   const handleSettingsChange = useCallback(
     (patch: Partial<typeof settings>) => {
-      setReaderSettings(patch);
+      // Optimistic locally, then persisted on the account, so the settings
+      // page and every other browser see the same choice.
+      void saveUserSettings(patch);
     },
     [],
   );
@@ -1045,7 +1047,7 @@ export function ReaderPage() {
   const handlePlaybackRateChange = useCallback(
     (rate: number) => {
       setPlaybackRate(rate);
-      setReaderSettings({ playbackRate: rate });
+      void saveUserSettings({ playbackRate: rate });
     },
     [setPlaybackRate],
   );
@@ -1221,10 +1223,10 @@ export function ReaderPage() {
   );
 
   const pauseSmartFollow = useCallback(() => {
-    setReaderSettings({ smartFollow: false });
+    void saveUserSettings({ smartFollow: false });
   }, []);
   const toggleSmartFollow = useCallback(() => {
-    setReaderSettings({ smartFollow: !settings.smartFollow });
+    void saveUserSettings({ smartFollow: !settings.smartFollow });
   }, [settings.smartFollow]);
 
   useReaderFollow({
@@ -1391,7 +1393,7 @@ export function ReaderPage() {
                 <ReaderSettingsMenu
                   onChange={handleSettingsChange}
                   onPlaybackRateChange={handlePlaybackRateChange}
-                  onReset={resetReaderSettings}
+                  onReset={resetUserSettingsOnServer}
                   playbackRate={playbackRate}
                   settings={settings}
                   showConveyorControls

@@ -2,7 +2,7 @@ import {
   resolvePlayButtonLabel,
   resolveShowSpinner,
 } from "../features/reader/transport";
-import type { ConveyorWindowSize } from "../state/reader-settings";
+import type { ConveyorWindowSize } from "../state/user-settings";
 import type { TimelineSlotData } from "../types/timeline";
 import { ChunkConveyor } from "./ChunkConveyor";
 import { TransportControls } from "./TransportControls";

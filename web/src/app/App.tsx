@@ -21,6 +21,9 @@ import { AdminPage } from "../features/admin/AdminPage";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { TrashPage } from "../features/library/TrashPage";
 import { ReaderPage } from "../features/reader/ReaderPage";
+import { PlaybackSettingsPage } from "../features/settings/PlaybackSettingsPage";
+import { SettingsLayout } from "../features/settings/SettingsLayout";
+import { VoicesSettingsPage } from "../features/settings/VoicesSettingsPage";
 import { useAuth } from "../hooks/useAuth";
 import { useReaderTitle } from "../hooks/useReaderTitle";
 import { useScrollProgressVar } from "../hooks/useScrollProgress";
@@ -29,8 +32,8 @@ import { MiniPlayer } from "../player/MiniPlayer";
 import { PlayerProvider } from "../player/PlayerProvider";
 import { registerPlayerNavigate, usePlayerStore } from "../player/player-store";
 import { pwaUpdates } from "../pwa/updates";
-import { hydrateSkipSteps } from "../state/skip-steps";
 import { useAppStore } from "../state/store";
+import { hydrateUserSettings, resetUserSettings } from "../state/user-settings";
 import type { WebSocketStatus } from "../types/events";
 import { AuthGate } from "./auth/AuthGate";
 import { LoginPage } from "./auth/LoginPage";
@@ -138,10 +141,11 @@ function Shell() {
   const isAdmin = useAuth().user?.is_admin === true;
   const hasPlayer = usePlayerStore((state) => state.job !== null);
   const isAuthenticated = useAuth().phase === "authenticated";
-  // The skip steps are account preferences (the player reads them from the
-  // account store), so they are loaded once per signed-in session.
+  // Settings live on the account, so they are loaded once per signed-in
+  // session and cleared on sign-out (the next account must not inherit them).
   useEffect(() => {
-    if (isAuthenticated) void hydrateSkipSteps();
+    if (isAuthenticated) void hydrateUserSettings();
+    else resetUserSettings();
   }, [isAuthenticated]);
   // The reader owns its full playbar; every other route gets the mini-player.
   // A signed-out tab shows neither: the player is cleared on logout, and the
@@ -329,6 +333,21 @@ function Shell() {
               }
               path="/jobs/:jobId"
             />
+            <Route
+              element={
+                <AuthGate>
+                  <SettingsLayout />
+                </AuthGate>
+              }
+              path="/settings"
+            >
+              <Route
+                element={<Navigate replace to="/settings/playback" />}
+                index
+              />
+              <Route element={<PlaybackSettingsPage />} path="playback" />
+              <Route element={<VoicesSettingsPage />} path="voices" />
+            </Route>
             <Route
               element={
                 <AuthGate>

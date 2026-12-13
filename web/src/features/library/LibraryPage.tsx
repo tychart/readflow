@@ -11,9 +11,9 @@ import type {
   LibraryJob,
   LibrarySnapshot,
 } from "../../types/api";
+import { AppShell } from "./AppShell";
 import { MoveDialog, NewJobDialog, PromptDialog } from "./LibraryDialogs";
 import { LibraryPane } from "./LibraryPane";
-import { LibraryShell } from "./LibraryShell";
 import {
   selectionItems as buildSelectionItems,
   filterLibrary,
@@ -412,7 +412,7 @@ export function LibraryPage() {
         </div>
       ) : null}
 
-      <LibraryShell currentFolderId={currentFolderId} snapshot={snapshot}>
+      <AppShell currentFolderId={currentFolderId} snapshot={snapshot}>
         <LibraryPane
           actions={actions}
           filter={filter}
@@ -446,7 +446,7 @@ export function LibraryPage() {
           selection={selection}
           snapshot={snapshot}
         />
-      </LibraryShell>
+      </AppShell>
 
       {dialogNode}
 

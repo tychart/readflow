@@ -11,7 +11,7 @@ import { formatSpeed } from "../../lib/format";
 import {
   PLAYBACK_RATE_MAX,
   PLAYBACK_RATE_MIN,
-} from "../../state/reader-settings";
+} from "../../state/user-settings";
 
 const SLIDER_MIN = 0.5;
 const SLIDER_MAX = 3.0;

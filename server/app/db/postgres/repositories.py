@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import schema
-from app.db.models import CustomVoice, Session, User
+from app.db.models import Session, User, Voice
 from app.db.postgres.mapping import (
     ChunkKey,
     changed_chunk_fields,
@@ -34,8 +34,6 @@ from app.db.postgres.mapping import (
     chunk_from_row,
     chunk_row,
     chunk_snapshots,
-    custom_voice_from_row,
-    custom_voice_row,
     folder_from_row,
     folder_row,
     job_from_row,
@@ -49,6 +47,8 @@ from app.db.postgres.mapping import (
     trash_row,
     user_from_row,
     user_row,
+    voice_from_row,
+    voice_row,
 )
 from app.jobs.models import ChunkRecord, ChunkStatus, Job, JobStatus, JobSummary
 from app.library.models import Folder, JobProgress, TrashEntry
@@ -59,6 +59,19 @@ def _rows(result: Any) -> list[Mapping[str, Any]]:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _voice_conflict(exc: IntegrityError) -> ValueError:
+    """Translate a unique-violation on `voices` into the service's message.
+
+    Two constraints can fire: the per-account name and the one-copy-per-seed
+    rule. Mapping the constraint (rather than assuming one) keeps the Postgres
+    and in-memory adapters answering the same thing.
+    """
+    constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", "") or ""
+    if constraint == "voices_user_seed_idx":
+        return ValueError("This example voice has already been seeded")
+    return ValueError("A voice with this name already exists")
 
 
 class PostgresUserRepository:
@@ -138,71 +151,83 @@ class PostgresSessionRepository:
         return [session_from_row(row) for row in _rows(result)]
 
 
-class PostgresCustomVoiceRepository:
+class PostgresVoiceRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        self._identity: dict[str, CustomVoice] = {}
+        self._identity: dict[str, Voice] = {}
 
-    async def add(self, voice: CustomVoice) -> None:
+    async def add(self, voice: Voice) -> None:
         try:
-            await self._session.execute(
-                sa.insert(schema.custom_voices).values(**custom_voice_row(voice))
-            )
+            await self._session.execute(sa.insert(schema.voices).values(**voice_row(voice)))
         except IntegrityError as exc:
-            raise ValueError("A custom voice with this name already exists") from exc
+            raise _voice_conflict(exc) from exc
         self._identity[voice.id] = voice
 
-    async def save(self, voice: CustomVoice) -> None:
-        values = custom_voice_row(voice)
+    async def save(self, voice: Voice) -> None:
+        values = voice_row(voice)
         voice_id = values.pop("id")
         try:
             await self._session.execute(
-                sa.update(schema.custom_voices)
+                sa.update(schema.voices)
                 .where(
-                    schema.custom_voices.c.id == voice_id,
-                    schema.custom_voices.c.user_id == voice.user_id,
+                    schema.voices.c.id == voice_id,
+                    schema.voices.c.user_id == voice.user_id,
                 )
                 .values(**values)
             )
         except IntegrityError as exc:
-            raise ValueError("A custom voice with this name already exists") from exc
+            raise _voice_conflict(exc) from exc
 
-    async def get(self, user_id: str, voice_id: str) -> CustomVoice | None:
+    async def get(self, user_id: str, voice_id: str) -> Voice | None:
         voice = await self.get_any(voice_id)
         return voice if voice is not None and voice.user_id == user_id else None
 
-    async def get_any(self, voice_id: str) -> CustomVoice | None:
+    async def get_any(self, voice_id: str) -> Voice | None:
         if voice_id in self._identity:
             return self._identity[voice_id]
         result = await self._session.execute(
-            sa.select(schema.custom_voices).where(schema.custom_voices.c.id == voice_id)
+            sa.select(schema.voices).where(schema.voices.c.id == voice_id)
         )
         rows = _rows(result)
         if not rows:
             return None
-        voice = custom_voice_from_row(rows[0])
+        voice = voice_from_row(rows[0])
         self._identity[voice.id] = voice
         return voice
 
-    async def list(self, user_id: str) -> list[CustomVoice]:
+    async def get_by_seed_key(self, user_id: str, seed_key: str) -> Voice | None:
         result = await self._session.execute(
-            sa.select(schema.custom_voices)
-            .where(schema.custom_voices.c.user_id == user_id)
-            .order_by(sa.func.lower(schema.custom_voices.c.display_name))
+            sa.select(schema.voices).where(
+                schema.voices.c.user_id == user_id,
+                schema.voices.c.seed_key == seed_key,
+            )
         )
-        voices: list[CustomVoice] = []
+        rows = _rows(result)
+        if not rows:
+            return None
+        voice = voice_from_row(rows[0])
+        self._identity[voice.id] = voice
+        return voice
+
+    async def list(self, user_id: str) -> list[Voice]:
+        result = await self._session.execute(
+            sa.select(schema.voices)
+            .where(schema.voices.c.user_id == user_id)
+            .order_by(sa.func.lower(schema.voices.c.display_name))
+        )
+        voices: list[Voice] = []
         for row in _rows(result):
             voice_id = row["id"]
-            voice = self._identity.get(voice_id) or custom_voice_from_row(row)
+            voice = self._identity.get(voice_id) or voice_from_row(row)
             self._identity[voice_id] = voice
             voices.append(voice)
         return voices
 
     async def delete(self, user_id: str, voice_id: str) -> None:
         await self._session.execute(
-            sa.delete(schema.custom_voices).where(
-                schema.custom_voices.c.id == voice_id,
-                schema.custom_voices.c.user_id == user_id,
+            sa.delete(schema.voices).where(
+                schema.voices.c.id == voice_id,
+                schema.voices.c.user_id == user_id,
             )
         )
         self._identity.pop(voice_id, None)
