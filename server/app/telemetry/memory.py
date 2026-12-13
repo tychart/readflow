@@ -50,11 +50,11 @@ def _cgroup_memory(total_bytes: int) -> tuple[int | None, int | None]:
             limit = int(limit_path.read_text().strip())
             if not 0 < limit < total_bytes:
                 continue
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         try:
             used = int(used_path.read_text().strip()) // MIB
-        except (OSError, ValueError):
+        except OSError, ValueError:
             used = None
         return used, limit // MIB
     return None, None

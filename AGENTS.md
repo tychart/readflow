@@ -230,6 +230,14 @@ Toolchain split — do not mix these up:
   There is no `package-lock.json` and no root `node_modules`; the JS project is entirely in
   `web/`. The root `package.json` is a dependency-free alias file (`bun run dev` → `scripts/dev.sh`).
 - **uv** owns every Python task: `uv sync`, `uv run`.
+- **Python 3.15 is the floor** (`server/pyproject.toml` `requires-python`, `server/.python-version`,
+  ruff `target-version = "py315"`, `.github/workflows/ci.yml`, and the Docker base image all move
+  together). The pin used to be `3.12` only because local Qwen/Torch inference needed it; that
+  inference is audio.cpp's job now, so the API follows the stdlib. 3.15 is what provides
+  `uuid.uuid7()`, which `app/core/ids.py` mints every id with. Two consequences worth knowing:
+  the formatter writes PEP 758 `except A, B:` (valid 3.14+, and why `ruff format` “changed” three
+  files for no functional reason), and **every dependency must ship a `cp315`/`abi3` wheel**
+  because the slim image has no compiler — see “Containers” below.
 - Node is still required on PATH because the Vite/Vitest/Playwright binaries keep their
   `#!/usr/bin/env node` shebang, and `bun run` executes `node_modules/.bin/*` shims with Node
   by default (that is bun's documented behavior; `bun --bun run` forces bun's runtime instead).
@@ -426,6 +434,13 @@ Rules that are load-bearing:
 - **Migrations are checked, not assumed.** `alembic upgrade head` is idempotent
   and `alembic check` reports no drift against `schema.py`;
   `tests/contract/test_migrations.py` runs both against a real database.
+- **The Postgres contract cases bring their own schema** (`tests/contract/conftest.py`,
+  a session-scoped `alembic upgrade head`). They truncate tables between tests but never
+  created them, so the suite depended on `test_migrations.py` running first — it is
+  collected *last*, and against a genuinely empty database every Postgres case failed with
+  `relation "users" does not exist`. CI never noticed because it sets no
+  `READFLOW_TEST_DATABASE_URL` and skips those cases entirely. To run them locally: create
+  an empty database and set that variable (see “Commands Agents Should Commonly Use”).
 
 ### Accounts, sessions and request scope (`server/app/auth`, `app/core/user_services.py`)
 
@@ -533,6 +548,21 @@ One clock, one wire format:
   so it served against an empty schema. The API now has one CPU-only runtime
   stage, and `server/tests/unit/test_dockerfile.py` pins the migration
   entrypoint and verifies that no Torch/CUDA/Flash dependency returned.
+- **The base is `docker.io/library/python:3.15-slim`, not a distro image.** The API
+  needs no compiler, no ML framework and no GPU toolchain, so Ubuntu was only ever
+  providing an interpreter. `uv` comes from `COPY --from=ghcr.io/astral-sh/uv:0.13.15`
+  (pinned to the release that wrote `uv.lock`) and the builder sets
+  `UV_PYTHON_DOWNLOADS=never`, so the venv always matches the base image's
+  interpreter and never a downloaded one. `libsndfile1` was dropped with the
+  Ubuntu base: nothing imports `soundfile`, WAV parsing is local.
+- **A dependency upgrade is a container risk, not just a code risk.** The slim image
+  has no `gcc`, so any locked version without a `cp315`/`abi3` manylinux wheel turns
+  the build into a source build and fails at `uv sync`. The 3.12 → 3.15 move hit this
+  for exactly ten packages (`httptools`, `uvloop`, `watchfiles`, `pydantic` +
+  `pydantic-core`, `numpy`, `pyyaml`, `cffi`, `markupsafe`, dev-only `ruff`); each was
+  upgraded individually rather than upgrading the whole lock, which kept FastAPI,
+  Starlette, SQLAlchemy, httpx and pytest on their existing pins. Check wheels before
+  bumping anything that compiles, and rebuild the image to prove it.
 - **Dependencies install before the source is copied.** `uv sync
   --no-install-project` runs on `pyproject.toml`/`uv.lock` alone, then `COPY
   app/`, then a second `uv sync` installs the project, preserving useful layer

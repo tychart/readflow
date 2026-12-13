@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - uses: astral-sh/setup-uv@v5
       # Media packaging and the m4a/mp3/opus/flac/wav export tests shell out to
       # ffmpeg. The runner image does not ship it, which is what made every

@@ -13,10 +13,17 @@ def dockerfile() -> str:
 
 def test_api_image_is_cpu_only_and_has_one_runtime_stage():
     content = dockerfile()
-    assert "FROM docker.io/library/ubuntu:24.04 AS runtime" in content
+    assert "FROM docker.io/library/python:3.15-slim AS runtime" in content
     assert "nvidia" not in content.lower()
     assert "cuda" not in content.lower()
     assert "flash" not in content.lower()
+
+
+def test_base_image_matches_the_required_interpreter():
+    """`uuid7()` is why the floor is 3.15, so the image and the pin must agree."""
+    pyproject = (REPO_ROOT / "server/pyproject.toml").read_text()
+    assert 'requires-python = ">=3.15,<3.16"' in pyproject
+    assert "python:3.15-slim" in dockerfile()
 
 
 def test_runtime_can_migrate_before_it_serves():

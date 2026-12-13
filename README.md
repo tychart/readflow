@@ -117,7 +117,7 @@ real request still performs lazy model loading.
 
 ### Requirements
 
-- Python 3.12 and [uv](https://docs.astral.sh/uv/)
+- Python 3.15 and [uv](https://docs.astral.sh/uv/)
 - Bun (Node remains on `PATH` for Vite/Vitest/Playwright shims)
 - ffmpeg
 - Postgres 18, or Podman/Docker so `scripts/dev.sh` can start it

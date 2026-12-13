@@ -310,7 +310,7 @@ class MediaStore:
         ]
         try:
             subprocess.run(command, check=True, timeout=CHUNK_ENCODE_TIMEOUT_SECONDS)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except subprocess.CalledProcessError, subprocess.TimeoutExpired:
             # A killed encode leaves a truncated file behind; `-y` hides it on
             # the retry, but it should not linger in the job directory.
             mp4_path.unlink(missing_ok=True)
@@ -337,7 +337,7 @@ class MediaStore:
         ]
         try:
             subprocess.run(command, check=True, timeout=EXPORT_TIMEOUT_SECONDS)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except subprocess.CalledProcessError, subprocess.TimeoutExpired:
             output_path.unlink(missing_ok=True)
             raise
 

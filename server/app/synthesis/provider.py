@@ -281,7 +281,7 @@ class AudioCppProvider:
                     audio_seconds=info.duration_seconds,
                     remote_rtf=remote_rtf,
                 )
-        except (SynthesisBadAudioError, SynthesisRequestError, SynthesisUnavailableError):
+        except SynthesisBadAudioError, SynthesisRequestError, SynthesisUnavailableError:
             raise
         except httpx.TimeoutException as exc:
             raise SynthesisUnavailableError(
@@ -306,7 +306,7 @@ class AudioCppProvider:
                 detail = candidate.replace("\n", " ")[:240]
             elif isinstance(candidate, dict) and isinstance(candidate.get("message"), str):
                 detail = candidate["message"].replace("\n", " ")[:240]
-        except (UnicodeDecodeError, ValueError, AttributeError):
+        except UnicodeDecodeError, ValueError, AttributeError:
             pass
         suffix = f": {detail}" if detail else ""
         return f"Inference service returned HTTP {status}{suffix}"
