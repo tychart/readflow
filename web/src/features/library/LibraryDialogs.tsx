@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Dialog } from "../../components/dialog";
 import type { LibraryFolder } from "../../types/api";
 import { JobCreateForm } from "../jobs/JobCreateForm";
 import { folderPath } from "./library-model";
@@ -212,42 +213,13 @@ export function NewJobDialog({
   onSubmit,
   onCancel,
 }: NewJobDialogProps) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-
+  // The shared `Dialog` owns Escape, the focus trap and the scroll lock, and it
+  // closes only the topmost surface. That matters here: "Manage voices" opens a
+  // nested dialog, and the old bespoke Escape listener on `window` also closed
+  // this one — throwing away the text that had just been pasted in.
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4 sm:items-center">
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape and the form's cancel action are the keyboard path. */}
-      <div className="absolute inset-0" onMouseDown={onCancel} />
-      <div
-        aria-labelledby="new-job-dialog-title"
-        aria-modal="true"
-        className="relative my-6 w-full max-w-2xl rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-xl"
-        role="dialog"
-      >
-        <div className="mb-3 flex items-center justify-between">
-          <h2
-            className="text-base font-semibold text-[var(--ink-primary)]"
-            id="new-job-dialog-title"
-          >
-            New job
-          </h2>
-          <button
-            aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--hover-bg)]"
-            onClick={onCancel}
-            type="button"
-          >
-            ×
-          </button>
-        </div>
-        <JobCreateForm folderId={folderId} onSubmit={onSubmit} />
-      </div>
-    </div>
+    <Dialog onClose={onCancel} open size="lg" title="New job">
+      <JobCreateForm folderId={folderId} onSubmit={onSubmit} />
+    </Dialog>
   );
 }
