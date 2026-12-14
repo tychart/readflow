@@ -16,6 +16,7 @@ from app.synthesis.provider import (
     SynthesisRequestError,
     SynthesisUnavailableError,
     generation_budget,
+    hit_token_budget,
     validate_wav_bytes,
 )
 from app.voices.prompt import VoicePrompt
@@ -70,6 +71,16 @@ def test_validate_wav_rejects_empty_or_invalid_audio():
 def test_generation_budget_is_bounded():
     assert generation_budget("short", estimated_chars_per_second=18, headroom=1.4) == 600
     assert generation_budget("x" * 100_000, estimated_chars_per_second=18, headroom=1.4) == 2048
+
+
+def test_hit_token_budget_only_flags_a_take_that_used_the_whole_budget():
+    # 12.5 codec frames per second, and audio.cpp returns a capped take exactly one
+    # frame short of the budget. The two-frame allowance keeps a take that stopped
+    # just before the limit unflagged.
+    assert hit_token_budget(600 / 12.5, 600) is True
+    assert hit_token_budget(599 / 12.5, 600) is True
+    assert hit_token_budget(590 / 12.5, 600) is False
+    assert hit_token_budget(4.0, 600) is False
 
 
 async def test_audio_cpp_translates_one_chunk_and_reports_remote_metrics(tmp_path: Path):
@@ -210,6 +221,126 @@ async def test_audio_cpp_bounds_private_reference_cache(tmp_path: Path):
         await provider.synthesize_batch(DEFAULT_MODEL_ID, [chunk()], [unique_prompt])
 
     assert len(provider._reference_cache) == 8
+    await client.aclose()
+
+
+async def test_audio_cpp_repairs_a_take_that_hit_the_token_budget(tmp_path: Path):
+    reference = tmp_path / "ref.wav"
+    reference.write_bytes(wav_bytes())
+    budgets: list[int] = []
+    # Budget 600 is 48 s of audio; a capped take comes back one frame short.
+    takes = iter([wav_bytes(599 / 12.5, 8_000), wav_bytes(2, 8_000)])
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        budgets.append(json.loads(request.content)["options"]["max_tokens"])
+        return httpx.Response(200, content=next(takes))
+
+    client = httpx.AsyncClient(
+        base_url="http://audio-cpp:8080",
+        transport=httpx.MockTransport(handler),
+    )
+    provider = AudioCppProvider(base_url="http://audio-cpp:8080", client=client)
+
+    results = await provider.synthesize_batch(DEFAULT_MODEL_ID, [chunk()], [prompt(reference)])
+
+    assert budgets == [600, 1200]
+    assert results[0].truncated is False
+    assert results[0].audio_seconds == pytest.approx(2.0)
+    await client.aclose()
+
+
+async def test_audio_cpp_keeps_the_clipped_take_when_the_retry_also_truncates(
+    tmp_path: Path,
+):
+    reference = tmp_path / "ref.wav"
+    reference.write_bytes(wav_bytes())
+    text = "word " * 280
+    first_budget = generation_budget(text, estimated_chars_per_second=18, headroom=1.4)
+    retry_budget = min(2048, first_budget * 2)
+    # Both takes run into their own budget, so the retry cannot be trusted either.
+    takes = iter([wav_bytes(first_budget / 12.5, 8_000), wav_bytes(retry_budget / 12.5, 8_000)])
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=next(takes))
+
+    client = httpx.AsyncClient(
+        base_url="http://audio-cpp:8080",
+        transport=httpx.MockTransport(handler),
+    )
+    provider = AudioCppProvider(base_url="http://audio-cpp:8080", client=client)
+
+    results = await provider.synthesize_batch(DEFAULT_MODEL_ID, [chunk(text)], [prompt(reference)])
+
+    assert results[0].truncated is True
+    assert results[0].audio_seconds == pytest.approx(first_budget / 12.5)
+    await client.aclose()
+
+
+async def test_audio_cpp_does_not_retry_when_the_budget_cannot_grow(tmp_path: Path):
+    reference = tmp_path / "ref.wav"
+    reference.write_bytes(wav_bytes())
+    text = "word " * 20_000  # already pinned at the adapter's 2048-token cap
+    requests: list[int] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content)["options"]["max_tokens"])
+        return httpx.Response(200, content=wav_bytes(2048 / 12.5, 8_000))
+
+    client = httpx.AsyncClient(
+        base_url="http://audio-cpp:8080",
+        transport=httpx.MockTransport(handler),
+    )
+    provider = AudioCppProvider(base_url="http://audio-cpp:8080", client=client)
+
+    results = await provider.synthesize_batch(DEFAULT_MODEL_ID, [chunk(text)], [prompt(reference)])
+
+    assert requests == [2048]
+    assert results[0].truncated is True
+    await client.aclose()
+
+
+async def test_audio_cpp_rejects_a_rambling_repair(tmp_path: Path):
+    reference = tmp_path / "ref.wav"
+    reference.write_bytes(wav_bytes())
+    # The retry stopped on its own, but 30 s of speech for a 19-character line is
+    # a degenerate sample, not a slow reading, so the clipped take is kept.
+    takes = iter([wav_bytes(599 / 12.5, 8_000), wav_bytes(30, 8_000)])
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=next(takes))
+
+    client = httpx.AsyncClient(
+        base_url="http://audio-cpp:8080",
+        transport=httpx.MockTransport(handler),
+    )
+    provider = AudioCppProvider(base_url="http://audio-cpp:8080", client=client)
+
+    results = await provider.synthesize_batch(DEFAULT_MODEL_ID, [chunk()], [prompt(reference)])
+
+    assert results[0].truncated is True
+    assert results[0].audio_seconds == pytest.approx(599 / 12.5)
+    await client.aclose()
+
+
+async def test_audio_cpp_keeps_the_clipped_take_when_the_retry_is_unusable(tmp_path: Path):
+    reference = tmp_path / "ref.wav"
+    reference.write_bytes(wav_bytes())
+    takes = iter([wav_bytes(599 / 12.5, 8_000), wav_bytes(91, 8_000)])
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=next(takes))
+
+    client = httpx.AsyncClient(
+        base_url="http://audio-cpp:8080",
+        transport=httpx.MockTransport(handler),
+    )
+    provider = AudioCppProvider(base_url="http://audio-cpp:8080", client=client)
+
+    results = await provider.synthesize_batch(DEFAULT_MODEL_ID, [chunk()], [prompt(reference)])
+
+    # The repair is opportunistic: a runaway retry must not lose a usable take.
+    assert results[0].truncated is True
+    assert results[0].audio_seconds == pytest.approx(599 / 12.5)
     await client.aclose()
 
 

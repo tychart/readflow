@@ -15,13 +15,23 @@ import numpy as np
 
 from app.chunking.estimate import estimated_speech_seconds
 from app.jobs.models import ChunkRecord
-from app.synthesis.catalog import require_model
+from app.synthesis.catalog import ModelDefinition, require_model
 from app.telemetry.memory import MemoryStats, system_memory_stats
 from app.voices.prompt import VoicePrompt
 
 logger = logging.getLogger(__name__)
 
-CODEC_TOKENS_PER_SECOND = 12
+# Qwen3-TTS streams a codec checkpoint called "12Hz", but its frame is 80 ms
+# (1920 samples at 24 kHz), i.e. 12.5 frames per second. Measured against
+# audio.cpp: a request capped at `max_tokens=N` comes back at exactly N-1 frames
+# (51.12 s for 640), and the POC's 655.28 s runaway ceiling was 8192 frames, the
+# checkpoint's own default cap. Using 12 here makes every capped take look ~4%
+# short of its budget, which is why budget hits were invisible.
+CODEC_TOKENS_PER_SECOND = 12.5
+# A repair may extend a clipped take, but a retry that talks for far longer than
+# the text can possibly take is a degenerate sample (no end token), not a slow
+# reading. The POC measured runaways at many times the expected duration.
+MAX_REPAIR_DURATION_RATIO = 2.5
 MIN_SYNTHESIS_TOKENS = 600
 MAX_SYNTHESIS_TOKENS = 2048
 DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
@@ -74,6 +84,18 @@ def generation_budget(
     )
     estimate = int(expected_seconds * CODEC_TOKENS_PER_SECOND * headroom)
     return max(MIN_SYNTHESIS_TOKENS, min(MAX_SYNTHESIS_TOKENS, estimate))
+
+
+def hit_token_budget(duration_seconds: float, budget: int) -> bool:
+    """Whether generation stopped at `budget` instead of emitting an end token.
+
+    audio.cpp reports neither truncation nor degeneration, so the only observable
+    signature is audio length: a take that used the whole budget comes back one
+    frame short of it. The two-frame allowance absorbs that trailer frame and
+    keeps a take that stopped just before the limit from being repaired for no
+    reason.
+    """
+    return round(duration_seconds * CODEC_TOKENS_PER_SECOND) >= budget - 2
 
 
 def _language_code(language: str) -> str:
@@ -198,23 +220,104 @@ class AudioCppProvider:
         results: list[RawSynthesisResult] = []
         for chunk, prompt in zip(chunks, prompts, strict=True):
             reference = await self._reference_data(prompt)
-            body = {
-                "model": model.remote_id,
-                "input": chunk.text,
-                "response_format": "wav",
-                "voice_ref": {"type": "base64", "data": reference},
-                "reference_text": prompt.reference_text,
-                "options": {
-                    "language": _language_code(chunk.language),
-                    "max_tokens": generation_budget(
-                        chunk.text,
-                        estimated_chars_per_second=self._estimated_chars_per_second,
-                        headroom=self._synthesis_token_headroom,
-                    ),
-                },
-            }
-            results.append(await self._request_speech(body, chunk.text))
+            budget = generation_budget(
+                chunk.text,
+                estimated_chars_per_second=self._estimated_chars_per_second,
+                headroom=self._synthesis_token_headroom,
+            )
+            result = await self._request_speech(
+                self._speech_body(model, chunk, prompt, reference, budget),
+                chunk.text,
+                budget,
+            )
+            if result.truncated:
+                result = await self._repair_truncated(
+                    result=result,
+                    model=model,
+                    chunk=chunk,
+                    prompt=prompt,
+                    reference=reference,
+                    budget=budget,
+                )
+            results.append(result)
         return results
+
+    def _speech_body(
+        self,
+        model: ModelDefinition,
+        chunk: ChunkRecord,
+        prompt: VoicePrompt,
+        reference: str,
+        budget: int,
+    ) -> dict[str, object]:
+        return {
+            "model": model.remote_id,
+            "input": chunk.text,
+            "response_format": "wav",
+            "voice_ref": {"type": "base64", "data": reference},
+            "reference_text": prompt.reference_text,
+            "options": {
+                "language": _language_code(chunk.language),
+                "max_tokens": budget,
+            },
+        }
+
+    async def _repair_truncated(
+        self,
+        *,
+        result: RawSynthesisResult,
+        model: ModelDefinition,
+        chunk: ChunkRecord,
+        prompt: VoicePrompt,
+        reference: str,
+        budget: int,
+    ) -> RawSynthesisResult:
+        """Re-ask once for a chunk that ran into the token budget.
+
+        A fresh sample almost always terminates normally, and one chunk is cheap
+        next to shipping a clipped ending. The retry gets double the budget
+        (never above the adapter's hard cap) so a line whose duration was
+        genuinely underestimated is not clipped a second time.
+
+        The retry is opportunistic: when it also hits the budget, when it comes
+        back so long that it fails validation, or when it rambles far past what the
+        text can take, the original take is kept and stays marked truncated so the
+        worker can warn and record telemetry.
+        """
+        retry_budget = min(MAX_SYNTHESIS_TOKENS, budget * 2)
+        if retry_budget <= budget:
+            return result
+        logger.warning(
+            "Chunk %d hit the %d-token budget; retrying alone at %d tokens",
+            chunk.index,
+            budget,
+            retry_budget,
+        )
+        try:
+            retry = await self._request_speech(
+                self._speech_body(model, chunk, prompt, reference, retry_budget),
+                chunk.text,
+                retry_budget,
+            )
+        except SynthesisBadAudioError:
+            logger.warning(
+                "Retry for chunk %d returned unusable audio; keeping the clipped take",
+                chunk.index,
+                exc_info=True,
+            )
+            return result
+        expected_seconds = estimated_speech_seconds(
+            len(chunk.text), chars_per_second=self._estimated_chars_per_second
+        )
+        retry_seconds = retry.audio_seconds or 0.0
+        if retry.truncated or retry_seconds > expected_seconds * MAX_REPAIR_DURATION_RATIO:
+            logger.warning(
+                "Retry for chunk %d did not terminate (%.1fs); keeping the clipped take",
+                chunk.index,
+                retry_seconds,
+            )
+            return result
+        return retry
 
     async def _reference_data(self, prompt: VoicePrompt) -> str:
         path = Path(prompt.reference_audio_path)
@@ -243,7 +346,7 @@ class AudioCppProvider:
         return encoded
 
     async def _request_speech(
-        self, body: dict[str, object], source_text: str
+        self, body: dict[str, object], source_text: str, budget: int
     ) -> RawSynthesisResult:
         try:
             async with self._http().stream("POST", "/v1/audio/speech", json=body) as response:
@@ -278,6 +381,7 @@ class AudioCppProvider:
                     remote_rtf = None
                 return RawSynthesisResult(
                     wav_bytes=result_bytes,
+                    truncated=hit_token_budget(info.duration_seconds, budget),
                     audio_seconds=info.duration_seconds,
                     remote_rtf=remote_rtf,
                 )

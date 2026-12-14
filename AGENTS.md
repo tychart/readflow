@@ -2447,6 +2447,24 @@ an upstream server could echo the private transcript. Timeouts are ambiguous:
 the worker requeues without charging the chunk's permanent retry budget, and the
 scheduler resets only its local HTTP adapter after backoff.
 
+**audio.cpp never reports truncation, so the adapter infers it.** There is no EOS
+flag in the response; the only observable signature of a sample that ran into
+`max_tokens` is audio length. A capped take comes back exactly one codec frame
+short of the budget, and a frame is **80 ms (12.5/s), not 1/12 s** — the
+checkpoint is called "12Hz" but `CODEC_TOKENS_PER_SECOND = 12.5` is the measured
+truth (a 640-token cap returns 51.12 s = 639 frames, and the POC's 655.28 s
+runaway was 8192 frames). The old `12` made every capped take look 4% short, so
+nothing was ever detected. `hit_token_budget` is length-only and uses the same
+constant as `generation_budget`. A flagged take is re-asked **once**, alone, at
+double the budget (capped at `MAX_SYNTHESIS_TOKENS`), which is the repair the
+pre-audio.cpp `QwenProvider` had and the migration originally dropped. The retry
+is opportunistic: when it also hits the budget, or when it comes back
+implausibly long (`SynthesisBadAudioError`), the first take is kept and stays
+`truncated=True`, so `SynthesisWorker` warns and records
+`synthesis_truncated` telemetry instead of shipping a clipped ending silently.
+Do not turn this into a retry loop — one bounded repair per chunk, then the
+worker's normal per-chunk attempt policy decides what happens next.
+
 Reference WAV base64 is cached in a small bounded LRU. Do not log request bodies,
 source text, reference audio, or transcripts. Do not probe `/health` and claim a
 model is warm: audio.cpp exclusively owns lazy loading, `max_loaded_models: 1`,
@@ -3688,6 +3706,10 @@ Generation-budget round:
    re-generated alone (double budget, capped at 2048) instead of repeating the
    batch; a chunk that still truncates is surfaced via
    `RawSynthesisResult.truncated` → warning + `synthesis_truncated` telemetry.
+   The audio.cpp migration dropped this (the adapter never set `truncated`); it
+   was restored in `AudioCppProvider`, which infers a budget hit from audio
+   length — see "audio.cpp never reports truncation" under "Exact audio.cpp
+   Integration Contract".
 
 Scroll-compaction round:
 
