@@ -149,10 +149,7 @@ export function JobCreateForm({
 
   return (
     <>
-      <form
-        className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5"
-        onSubmit={(event) => void handleSubmit(event)}
-      >
+      <form onSubmit={(event) => void handleSubmit(event)}>
         <div className="flex flex-col gap-4">
           <div>
             <label className={labelClass()} htmlFor="job-title">
@@ -168,41 +165,10 @@ export function JobCreateForm({
             />
           </div>
 
+          {/* Model first: it decides which voices can be used, so the voice
+              list is a consequence of this choice rather than a sibling of
+              it. */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <label
-                  className="text-xs font-medium uppercase tracking-wider text-[var(--ink-secondary)]"
-                  htmlFor="voice-select"
-                >
-                  Voice
-                </label>
-                <button
-                  className="text-xs text-[var(--amber)] hover:underline"
-                  onClick={() => setManagingVoices(true)}
-                  type="button"
-                >
-                  Manage voices
-                </button>
-              </div>
-              <select
-                className={inputBase()}
-                id="voice-select"
-                onChange={(event) => {
-                  const next = event.target.value;
-                  setVoiceTouched(true);
-                  setVoiceId(next);
-                  rememberSelection(modelId, next);
-                }}
-                value={voiceId}
-              >
-                {compatibleVoices.map((voice) => (
-                  <option key={voice.id} value={voice.id}>
-                    {voice.display_name}
-                  </option>
-                ))}
-              </select>
-            </div>
             <div>
               <label className={labelClass()} htmlFor="model-select">
                 Model
@@ -225,6 +191,50 @@ export function JobCreateForm({
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label
+                  className="text-xs font-medium uppercase tracking-wider text-[var(--ink-secondary)]"
+                  htmlFor="voice-select"
+                >
+                  Voice
+                </label>
+                <button
+                  className="text-xs text-[var(--amber)] hover:underline"
+                  onClick={() => setManagingVoices(true)}
+                  type="button"
+                >
+                  Manage voices
+                </button>
+              </div>
+              <select
+                className={inputBase()}
+                disabled={compatibleVoices.length === 0}
+                id="voice-select"
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setVoiceTouched(true);
+                  setVoiceId(next);
+                  rememberSelection(modelId, next);
+                }}
+                value={voiceId}
+              >
+                {compatibleVoices.length === 0 ? (
+                  <option value="">No compatible voice</option>
+                ) : null}
+                {compatibleVoices.map((voice) => (
+                  <option key={voice.id} value={voice.id}>
+                    {voice.display_name}
+                  </option>
+                ))}
+              </select>
+              {compatibleVoices.length === 0 ? (
+                <p className="mt-1.5 text-[11px] text-[var(--rose)]">
+                  No voice is assigned to this model. Use “Manage voices” to
+                  assign one.
+                </p>
+              ) : null}
             </div>
           </div>
 

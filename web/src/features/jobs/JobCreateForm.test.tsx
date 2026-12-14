@@ -123,3 +123,43 @@ test("shows an actionable catalog error", async () => {
     /could not load models and voices/i,
   );
 });
+
+test("asks for the model before the voice it constrains", async () => {
+  render(<JobCreateForm onSubmit={vi.fn()} />);
+  await screen.findByRole("option", { name: "My narrator" });
+
+  // The model decides which voices are offered, so it reads (and is tabbed)
+  // first. DOM order is what both the eye and the keyboard follow.
+  const model = screen.getByLabelText(/^model$/i);
+  const voice = screen.getByLabelText(/^voice$/i);
+  expect(
+    model.compareDocumentPosition(voice) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+test("explains a model that no voice is assigned to", async () => {
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/models")) {
+      return { ok: true, json: async () => FALLBACK_MODELS } as Response;
+    }
+    return {
+      ok: true,
+      json: async () => [
+        {
+          ...VOICES[0],
+          // Assigned only to the last package, so the default model has none.
+          compatible_model_ids: [FALLBACK_MODELS[3].id],
+        },
+      ],
+    } as Response;
+  }) as unknown as typeof fetch;
+
+  render(<JobCreateForm onSubmit={vi.fn()} />);
+
+  expect(
+    await screen.findByText(/no voice is assigned to this model/i),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText(/^voice$/i)).toBeDisabled();
+  expect(screen.getByRole("button", { name: /create job/i })).toBeDisabled();
+});
