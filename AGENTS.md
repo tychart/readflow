@@ -4165,6 +4165,50 @@ Media-key round:
    still toggles the element natively, so the reconciliation cannot depend on
    the handler being called.
 
+Voice-editor safety round (a real phone report):
+
+1. **The recorder can no longer ask twice, and it says what it is waiting for.**
+   `useVoiceRecorder` had three real defects behind an Android Vivaldi report
+   (“This site can't ask for your permission”): `status: "requesting"` rendered
+   exactly like `idle` (so a tap looked like a no-op and invited a second one),
+   a second `start()` could fire a concurrent `getUserMedia` (the condition that
+   makes a browser refuse to show a prompt at all), and a `getUserMedia` that
+   resolved after the editor closed started a recorder on a hidden stream.
+   `activeRef` admits one attempt, `attemptRef` invalidates a late response
+   (its tracks are stopped), and closing the dialog now cancels a pending
+   request.
+2. **Errors name the actual cause.** A single “Microphone access was refused.”
+   covered every rejection, including the Android overlay/unfocused-window case
+   where nothing was refused. `describeMicrophoneFailure` maps
+   `NotAllowedError` (plus a `navigator.permissions` query, so “blocked in site
+   settings” is distinguished from “the prompt was not completed”),
+   `NotFoundError`, `NotReadableError`, `SecurityError` and `AbortError` to
+   advice the listener can act on, and the button reads “Try again” afterwards.
+   `MediaRecorder` construction/`start()` is guarded too: it used to leave the
+   stream live and the UI stuck on “requesting”.
+3. **Nothing is discarded by one tap.** The voice editor tracks a baseline
+   (name, description, transcript, model assignment) plus any staged recording
+   or upload, and every dismissal path — the close button, Cancel, the backdrop
+   and Escape — goes through `requestClose`, which opens the shared
+   `ConfirmDialog` (“Discard this voice?” / “Keep editing”). The copy names the
+   audio when there is any (“Your recording (3.5s) and the rest of this form…”).
+   A recording that is still running keeps running until the choice is made.
+4. **Required fields are marked**, with `aria-required` carrying the real state
+   and the asterisk generated as CSS (`after:content-['*']`) so it stays out of
+   the label's text — that text is the control's accessible name.
+5. **The create-job form asks for the model first**, then the voices that model
+   is assigned to. Compatibility filtering already existed but read as a
+   sibling choice; the voice select also explains a model with no compatible
+   voice instead of rendering an empty dropdown next to a dead Create button.
+6. **`NewJobDialog` moved onto the shared `Dialog`.** The bespoke modal's
+   Escape listener was on `window` and its scroll lock was absent, so Escape
+   inside the nested “Manage voices” dialog also closed the new-job dialog and
+   threw away the just-pasted text. `Dialog` closes only the topmost surface.
+   Verified on a 390px viewport with a fake microphone (record → 3.5s WAV →
+   discard prompt → keep editing → Escape → discard), and the blurred-backdrop
+   stacking was checked at three and four dialog levels (sharp once the 160ms
+   entry animation settles — do not “fix” the transient).
+
 ## Agent Workflow Checklist
 
 When making changes, use this checklist.
