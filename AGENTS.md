@@ -2712,6 +2712,22 @@ What guarantees background progress now:
   freezing it. Actions go through the same intent as the on-screen controls;
   unimplemented actions (`seekbackward`, `seekto`, `stop`) are registered as
   `null` so the lock screen never shows a dead control.
+- **The element's state is adopted in both directions, because the OS may never
+  call the app at all.** Chromium's MPRIS/hardware play-pause toggles the media
+  element *directly* and never invokes the registered action handlers (verified
+  on this machine: handlers registered, zero invocations, element paused). So a
+  media-key pause left `playIntent` at `true` forever: the playbar showed
+  “Starting…” with a spinner, the media session kept advertising "playing", and
+  every later key press repeated the same pause. `useMediaSourcePlayer` now
+  reports an **external pause** (via `onExternalPause`) — the element stopped
+  after really playing, nothing in the app asked it to, the listener still
+  wanted audio, and it was *not* the end of the rendered audio — and
+  `PlayerProvider` clears the intent and reports it. A `play` the app did not
+  start sets the intent again (the OS resumed the session). Two things are
+  deliberately excluded from the external-pause report: our own pause
+  (`pausePlayback`, a stream rebuild — flagged through `pausedByUsRef`) and a
+  stop at the end of the rendered audio, which is producer starvation and must
+  keep the intent so the next chunk resumes playback.
 - Playback reporting already flushes on `visibilitychange`/`pagehide`, and the
   reader re-fetches on resume, so progress and job state reconcile after a
   suspension.
@@ -4122,6 +4138,32 @@ Live-job start round:
    chunk appends and the clock advances. The regression test that runs in CI is
    the jsdom one, since a real-media browser test would need generated media at
    test time.
+
+Media-key round:
+
+1. **The element's play/pause is adopted, not just mirrored.** Chromium's
+   MPRIS/hardware play-pause key toggles the media element directly and never
+   calls the registered `navigator.mediaSession` handlers (verified on this
+   machine: handlers registered, zero invocations). Nothing in the app cleared
+   `playIntent`, so a media-key pause left the playbar on “Starting…” with a
+   spinner, published `playbackState: "playing"` to the OS, and every later key
+   press repeated the same pause — a deadlock, not just wrong copy.
+   `useMediaSourcePlayer` now reports an **external pause** (`onExternalPause`)
+   when the element stopped after really playing, the listener still wanted
+   audio, no seek was pending, and it was not the end of the rendered audio;
+   `PlayerProvider` clears the intent and reports it. A `play` the app did not
+   start sets the intent, which is the other half of the same rule.
+2. **Our own stops are never “external”.** `pausedByUsRef` flags
+   `pausePlayback()` and the stream-rebuild pause, and is cleared on any
+   `play`/`playing`; the intent survives a stop at the rendered boundary because
+   that is producer starvation (it must resume with the next chunk) and a
+   finished chapter is `hasEnded`'s job.
+3. Verified on the real path: Playwright (headed Chromium) + `dbus-send` MPRIS
+   `PlayPause`. Before: key 1 paused the element and the pill was stuck on
+   “Starting…”, key 2 did nothing. After: key 1 → paused + “Ready”, key 2 →
+   playing and the clock advancing, key 3 → paused again. Note that Chromium
+   still toggles the element natively, so the reconciliation cannot depend on
+   the handler being called.
 
 ## Agent Workflow Checklist
 

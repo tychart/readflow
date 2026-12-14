@@ -98,6 +98,20 @@ interface UseMediaSourcePlayerOptions {
   /** Called once a pending seek has been applied to the audio element. */
   onSeekApplied?: () => void;
   /**
+   * The element stopped playing **on its own** while the listener still wanted
+   * audio: a headset/media key, the OS taking the audio session away, or a
+   * browser that quietly paused the stream.
+   *
+   * Not fired for our own pause (`pausePlayback`), for a stream rebuild, for a
+   * finished chapter, or when the playhead ran out of rendered audio (that is
+   * producer starvation: the newly rendered chunk resumes it, so the intent has
+   * to survive). The owner should adopt the pause — clear `playIntent` —
+   * because no surface asked the element to stop, and an intent nobody honours
+   * is what left the player stuck on “Starting…” with a spinner after a
+   * media-key pause. It is a one-shot report per stop, not derived state.
+   */
+  onExternalPause?: () => void;
+  /**
    * Bump to reopen the media stream at the *same* anchor.
    *
    * MSE in `sequence` mode cannot seek back into audio that has been evicted,
@@ -339,6 +353,7 @@ export function useMediaSourcePlayer({
   isTerminal,
   pendingSeekSeconds,
   onSeekApplied,
+  onExternalPause,
   streamRestartKey = 0,
 }: UseMediaSourcePlayerOptions) {
   // Normalize an omitted/undefined prop to the same "no pending seek" state.
@@ -379,6 +394,20 @@ export function useMediaSourcePlayer({
   // an independent record of whether this stream really entered playback so a
   // pause at the natural end cannot be mistaken for a paused seek.
   const wasPlayingRef = useRef(false);
+  /**
+   * Set for a pause *we* asked for (`pausePlayback`, a stream rebuild), so it is
+   * not reported as an external one. Both paths read a paused snapshot
+   * immediately, which consumes the flag, and any `play`/`playing` clears it —
+   * so it cannot go stale and swallow a real external pause.
+   */
+  const pausedByUsRef = useRef(false);
+  // The external-pause report is a DOM-event-time observation
+  // (`updatePlaybackState` has no dependencies), so read the latest callback
+  // through a ref instead of capturing the first render's closure.
+  const onExternalPauseRef = useRef(onExternalPause);
+  useEffect(() => {
+    onExternalPauseRef.current = onExternalPause;
+  }, [onExternalPause]);
   /** The listener's chunk-count windows (device-local settings). */
   const playbackBuffer = usePlaybackBuffer();
   const playbackRateRef = useRef(DEFAULT_PLAYBACK_RATE);
@@ -635,9 +664,22 @@ export function useMediaSourcePlayer({
     );
 
     if (nextSnapshot.paused) {
+      // A stop the listener did not ask for. Our own pauses are flagged, and a
+      // playhead that ran out of rendered audio is the producer (the next chunk
+      // resumes it), so both keep the intent. A finished chapter near its end
+      // belongs to the end rules above/below, which need the intent too.
+      const stoppedExternally =
+        !pausedByUsRef.current &&
+        stoppedAfterPlaying &&
+        wantsPlayback &&
+        pendingSeekSecondsRef.current === null &&
+        !stoppedAtBoundary &&
+        !(isTerminalStream && nearEnd);
+      pausedByUsRef.current = false;
       setIsActuallyPlaying(false);
       setIsWaitingForData(stoppedAtBoundary);
       wasPlayingRef.current = false;
+      if (stoppedExternally) onExternalPauseRef.current?.();
       return;
     }
 
@@ -1012,6 +1054,10 @@ export function useMediaSourcePlayer({
       networkState: 0,
       playbackRate: 1,
     });
+    // A stream rebuild stops the element on purpose; the pause it reports is
+    // not an external one (and the reset snapshot below makes it a no-op too).
+    pausedByUsRef.current = true;
+    wasPlayingRef.current = false;
     safePause(audio);
     // `autoplay` lets the engine continue on its own when the source is
     // replaced (the chapter hand-off), which a hidden page is far more likely
@@ -1068,6 +1114,11 @@ export function useMediaSourcePlayer({
       bufferedUntilRef.current = 0;
       setHasEnded(false);
       setIsAutoplayBlocked(false);
+      // The stream being replaced stops the element on purpose. The reset
+      // snapshot makes this a no-op for the external-pause rule, but the flag
+      // keeps the intent safe if the engine reports the pause late.
+      pausedByUsRef.current = true;
+      wasPlayingRef.current = false;
       safePause(audio);
       audio.removeAttribute("src");
       safeLoad(audio);
@@ -1148,6 +1199,7 @@ export function useMediaSourcePlayer({
 
     const handlePlay = () => {
       wasPlayingRef.current = true;
+      pausedByUsRef.current = false;
       setIsActuallyPlaying(true);
       setIsWaitingForData(false);
       setIsAutoplayBlocked(false);
@@ -1218,6 +1270,7 @@ export function useMediaSourcePlayer({
     };
     const handlePlaying = () => {
       wasPlayingRef.current = true;
+      pausedByUsRef.current = false;
       setHasEnded(false);
       setIsActuallyPlaying(true);
       setIsWaitingForData(false);
@@ -1472,6 +1525,10 @@ export function useMediaSourcePlayer({
   }, [attemptPlay, updatePlaybackState]);
 
   const pausePlayback = useCallback(() => {
+    // The flag is consumed by the paused snapshot the very next line reads (or
+    // by the pause event, whichever lands first), so it can never go stale and
+    // swallow a later external pause.
+    pausedByUsRef.current = true;
     audioRef.current?.pause();
     updatePlaybackState(true);
   }, [updatePlaybackState]);

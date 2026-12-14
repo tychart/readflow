@@ -67,10 +67,11 @@ it("keeps the audio element and the open job across a route change", () => {
   expect(usePlayerStore.getState().job?.id).toBe("job-1");
 });
 
-it("keeps the play intent through an engine pause, so playback can resume", () => {
-  // Android suspends a background stream and then lets it resume. Treating that
-  // pause as "the listener stopped" cleared the only flag that retries it, and
-  // the chapter stayed silent until the screen came back on.
+it("adopts a pause the transport did not request", () => {
+  // A media key or the OS pauses the element directly: it never reaches
+  // `pausePlaybackIntent`. Leaving the intent at true left the playbar on
+  // “Starting…” with a spinner while nothing played, and every later media key
+  // press repeated the same pause. The element is the authority.
   const { container } = render(
     <PlayerProvider>
       <OpenJob />
@@ -81,12 +82,46 @@ it("keeps the play intent through an engine pause, so playback can resume", () =
   );
   const audio = host?.shadowRoot?.querySelector("audio");
   expect(audio).toBeTruthy();
+  // jsdom reports every element as paused; the hook reads the element, so the
+  // test has to model a stream that is actually running.
+  let paused = false;
+  Object.defineProperty(audio as HTMLAudioElement, "paused", {
+    configurable: true,
+    get: () => paused,
+  });
 
   act(() => {
     usePlayerStore.getState().setPlayIntent(true);
   });
   act(() => {
+    audio?.dispatchEvent(new Event("play"));
+  });
+  act(() => {
+    paused = true;
     audio?.dispatchEvent(new Event("pause"));
+  });
+
+  expect(usePlayerStore.getState().playIntent).toBe(false);
+});
+
+it("adopts a play the transport did not request", () => {
+  // The opposite case, and why the two must be reconciled symmetrically: the OS
+  // resuming the element (or a media key while we report "paused") is the
+  // listener playing, and the intent has to agree with what is audible.
+  const { container } = render(
+    <PlayerProvider>
+      <OpenJob />
+    </PlayerProvider>,
+  );
+  const host = container.querySelector<HTMLElement>(
+    '[data-testid="reader-audio-host"]',
+  );
+  const audio = host?.shadowRoot?.querySelector("audio");
+  expect(audio).toBeTruthy();
+  expect(usePlayerStore.getState().playIntent).toBe(false);
+
+  act(() => {
+    audio?.dispatchEvent(new Event("play"));
   });
 
   expect(usePlayerStore.getState().playIntent).toBe(true);

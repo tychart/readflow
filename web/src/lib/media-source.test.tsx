@@ -1,5 +1,5 @@
 import { act, render, waitFor } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 import {
   invalidatePlaybackBufferCache,
   resetPlaybackBuffer,
@@ -2388,5 +2388,228 @@ describe("streaming window", () => {
     // The raw browser message never reaches the listener.
     expect(error).not.toHaveTextContent(/appendBuffer/i);
     expect(log.removed).toEqual([]);
+  });
+});
+
+describe("pauses the playback owner did not ask for", () => {
+  /**
+   * jsdom has no media clock, so the playhead and `paused` are getters over
+   * mutable variables the test moves by hand, announced with the events a real
+   * element emits.
+   */
+  function installPlayback(get: () => { time: number; paused: boolean }) {
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", {
+      configurable: true,
+      get: () => get().paused,
+    });
+    Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+      configurable: true,
+      get: () => get().time,
+      set: (value: number) => {
+        get().time = value;
+      },
+    });
+  }
+
+  function Harness({
+    manifest,
+    isTerminal = false,
+    onExternalPause,
+    onReady,
+  }: {
+    manifest: JobManifest;
+    isTerminal?: boolean;
+    onExternalPause?: () => void;
+    onReady?: (controls: {
+      pausePlayback: () => void;
+      streamRestartKey: number;
+    }) => void;
+  }) {
+    const { appendedChunksCount, audioRef, pausePlayback, isWaitingForData } =
+      useMediaSourcePlayer({
+        jobId: "job-1",
+        manifest,
+        playbackAnchorIndex: 0,
+        playIntent: true,
+        isTerminal,
+        onExternalPause,
+      });
+    useEffect(() => {
+      onReady?.({ pausePlayback, streamRestartKey: 0 });
+    }, [onReady, pausePlayback]);
+    return (
+      <div
+        data-appended={String(appendedChunksCount)}
+        data-waiting={isWaitingForData ? "yes" : "no"}
+      >
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  /** Render and let the initial appends land, so no update escapes `act`. */
+  async function renderHarness(ui: ReactElement) {
+    const result = render(ui);
+    await waitFor(() =>
+      expect(result.container.firstChild).toHaveAttribute("data-appended", "6"),
+    );
+    return result;
+  }
+
+  /** Any bytes will do: the SourceBuffer fake records and acknowledges them. */
+  function installSegments() {
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new Uint8Array([1]).buffer,
+    })) as unknown as typeof fetch;
+  }
+
+  beforeEach(() => {
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+  });
+
+  test("reports a pause that stopped real playback", async () => {
+    const state = { time: 0, paused: false };
+    installPlayback(() => state);
+    installBufferedAudioState(() => 12);
+    installRecordingMediaSource([], () => 12);
+    installSegments();
+    const onExternalPause = vi.fn();
+
+    const { container } = await renderHarness(
+      <Harness
+        manifest={buildManifest([0, 1, 2, 3, 4, 5])}
+        onExternalPause={onExternalPause}
+      />,
+    );
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("no audio");
+
+    act(() => {
+      state.time = 3;
+      audio.dispatchEvent(new Event("play"));
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+
+    // A headset/media key pauses the element directly; nothing in the app asked
+    // for it, so the intent would otherwise stay true forever.
+    act(() => {
+      state.paused = true;
+      audio.dispatchEvent(new Event("pause"));
+    });
+
+    expect(onExternalPause).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not report a stop at the end of the rendered audio", async () => {
+    // Producer starvation: the next rendered chunk resumes this, so the intent
+    // has to survive (this is the mobile MSE pause at the end of the buffer).
+    const state = { time: 0, paused: false };
+    installPlayback(() => state);
+    installBufferedAudioState(() => 12);
+    installRecordingMediaSource([], () => 12);
+    installSegments();
+    const onExternalPause = vi.fn();
+
+    const { container } = await renderHarness(
+      <Harness
+        manifest={buildManifest([0, 1, 2, 3, 4, 5])}
+        onExternalPause={onExternalPause}
+      />,
+    );
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("no audio");
+
+    act(() => {
+      state.time = 11.98;
+      audio.dispatchEvent(new Event("play"));
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    act(() => {
+      state.paused = true;
+      audio.dispatchEvent(new Event("pause"));
+    });
+
+    expect(onExternalPause).not.toHaveBeenCalled();
+    expect(container.firstChild).toHaveAttribute("data-waiting", "yes");
+  });
+
+  test("does not report our own pause", async () => {
+    const state = { time: 0, paused: false };
+    installPlayback(() => state);
+    installBufferedAudioState(() => 12);
+    installRecordingMediaSource([], () => 12);
+    installSegments();
+    const onExternalPause = vi.fn();
+    let controls: { pausePlayback: () => void } | null = null;
+
+    const { container } = await renderHarness(
+      <Harness
+        manifest={buildManifest([0, 1, 2, 3, 4, 5])}
+        onExternalPause={onExternalPause}
+        onReady={(next) => {
+          controls = next;
+        }}
+      />,
+    );
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("no audio");
+
+    act(() => {
+      state.time = 3;
+      audio.dispatchEvent(new Event("play"));
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    act(() => {
+      state.paused = true;
+      controls?.pausePlayback();
+    });
+
+    expect(onExternalPause).not.toHaveBeenCalled();
+    // A stale "we paused" flag must not swallow the next real external pause.
+    act(() => {
+      state.paused = false;
+      audio.dispatchEvent(new Event("play"));
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    act(() => {
+      state.time = 5;
+      state.paused = true;
+      audio.dispatchEvent(new Event("pause"));
+    });
+    expect(onExternalPause).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not report a finished chapter as an external pause", async () => {
+    const state = { time: 0, paused: false };
+    installPlayback(() => state);
+    installBufferedAudioState(() => 12);
+    installRecordingMediaSource([], () => 12);
+    installSegments();
+    const onExternalPause = vi.fn();
+
+    const { container } = await renderHarness(
+      <Harness
+        manifest={buildManifest([0, 1, 2, 3, 4, 5])}
+        isTerminal
+        onExternalPause={onExternalPause}
+      />,
+    );
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("no audio");
+
+    act(() => {
+      state.time = 11.9;
+      audio.dispatchEvent(new Event("play"));
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    act(() => {
+      state.paused = true;
+      audio.dispatchEvent(new Event("pause"));
+    });
+
+    // The end rules own this one: they set `hasEnded` and let the folder move on.
+    expect(onExternalPause).not.toHaveBeenCalled();
   });
 });

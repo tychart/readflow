@@ -73,6 +73,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const playlistComplete =
     !readerSettings.continuousPlay ||
     (!!lastChapter && lastChapter.isTerminal && !lastChapter.nextJobId);
+  /**
+   * What to do when the element pauses without our transport asking: adopt the
+   * pause. A media key, the OS taking audio focus or a browser dropping the
+   * session never reaches `pausePlaybackIntent`, so the intent has to follow
+   * what actually happened — otherwise the playbar sits on “Starting…” with a
+   * spinner and nothing is playing. Assigned below, once `syncPlayback` exists;
+   * the hook only invokes it from media events.
+   */
+  const externalPauseRef = useRef<() => void>(() => {});
 
   const player = useMediaSourcePlayer({
     // The stream's identity is its *origin*, never the chapter under the
@@ -87,6 +96,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     isTerminal: playlistComplete,
     pendingSeekSeconds: pendingSeekStreamSeconds,
     onSeekApplied: () => usePlayerStore.getState().seekApplied(),
+    onExternalPause: () => externalPauseRef.current(),
     streamRestartKey,
   });
 
@@ -240,6 +250,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  externalPauseRef.current = () => {
+    const state = usePlayerStore.getState();
+    if (!state.playIntent) return;
+    state.setPlayIntent(false);
+    syncPlayback(true, false);
+  };
+
   // A seek is a deliberate position change, so report it as soon as the player
   // applies it instead of waiting for the next interval.
   const previousPendingSeekRef = useRef(pendingSeekStreamSeconds);
@@ -346,19 +363,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const audio = audioRef.current;
     if (!audio) return;
     const handlePlay = () => {
-      const state = usePlayerStore.getState();
-      if (state.job?.isTerminal) state.setPlayIntent(true);
+      // The element is the authority for whether audio is running. A play we
+      // did not start (a media key, the OS resuming the session) is the
+      // listener playing, so the intent follows instead of disagreeing with it.
+      usePlayerStore.getState().setPlayIntent(true);
       syncPlayback(true, true);
     };
     const handlePause = () => {
       const state = usePlayerStore.getState();
-      // A pause is NOT the end of a chapter by itself. The engine can pause a
-      // stream while the page is hidden (Android suspends background playback,
-      // then lets it resume), and clearing the intent there killed the only
-      // signal that would have retried it — the listener had to wake the phone.
-      // Ending playback deliberately (the transport) sets the intent to false
-      // before calling `pause()`, and a terminal chapter that reaches its end
-      // has the intent cleared by the end effect below, so neither needs this.
+      // The intent itself is reconciled by the hook's `onExternalPause` report
+      // (see `externalPauseRef`): adopting a pause we did not request is what
+      // stops the playbar sitting on “Starting…” after a media-key pause. This
+      // handler only reports the resulting state; a deliberate pause already
+      // cleared the intent before calling `pause()`.
       if (!state.playIntent) syncPlayback(true, false);
     };
     const handleWaiting = () =>
